@@ -300,3 +300,91 @@ func TestSyncVerifiesSignaturesOnce(t *testing.T) {
 		assert.Nil(t, msg.Signed, "signed bytes are dropped after the check")
 	}
 }
+
+// memStore is a small working store: GetByID, Search and Save over a map.
+type memStore struct {
+	storeStub
+
+	messages map[string]*models.Message
+}
+
+func (s *memStore) GetByID(_ context.Context, id string) (*models.Message, error) {
+	msg, ok := s.messages[id]
+	if !ok {
+		return nil, errors.New("not found")
+	}
+	clone := *msg
+	return &clone, nil
+}
+
+func (s *memStore) Search(_ context.Context, criteria models.SearchCriteria) ([]*models.Message, error) {
+	var found []*models.Message
+	for _, msg := range s.messages {
+		if models.MatchesCriteria(msg, criteria) {
+			clone := *msg
+			found = append(found, &clone)
+		}
+	}
+	return found, nil
+}
+
+func (s *memStore) Save(_ context.Context, msg *models.Message) error {
+	clone := *msg
+	s.messages[msg.ID] = &clone
+	return nil
+}
+
+// movingIMAP records trash moves and refuses the UID in failUID.
+type movingIMAP struct {
+	imapStub
+
+	moved   []uint32
+	failUID uint32
+}
+
+func (s *movingIMAP) MoveToTrash(_ context.Context, _ string, uid uint32) (string, error) {
+	if uid == s.failUID {
+		return "", errors.New("move failed")
+	}
+	s.moved = append(s.moved, uid)
+	return "Trash", nil
+}
+
+// TestSyncMovesTrashThatFailedToReachTheServer: a message trashed here whose
+// server move failed (TrashPending) is moved by the next sync, over the
+// sync's own connection; trash from before that was never meant to move
+// stays as it is, and a move that fails again stays pending.
+func TestSyncMovesTrashThatFailedToReachTheServer(t *testing.T) {
+	t.Parallel()
+
+	pending := func(id string, uid uint32) *models.Message {
+		msg := &models.Message{ID: id, AccountID: "work", UID: uid, Mailbox: "INBOX", IsDeleted: true, Labels: []string{"inbox"}}
+		msg.Meta.TrashPending = true
+		return msg
+	}
+	store := &memStore{messages: map[string]*models.Message{
+		"imap-work-100-7": pending("imap-work-100-7", 7),
+		"imap-work-100-9": pending("imap-work-100-9", 9),
+		"old-trash":       {ID: "old-trash", AccountID: "work", UID: 8, Mailbox: "INBOX", IsDeleted: true},
+		"other-account":   pending("other-account", 11),
+	}}
+	store.messages["other-account"].AccountID = "home"
+	imap := &movingIMAP{failUID: 9}
+	// The server still lists message 7 in INBOX; the sync fetches it again.
+	imap.messages = []*models.Message{{ID: "imap-100-7", UID: 7, Mailbox: "INBOX"}}
+	service := NewService(store, func() ports.IMAPRepository { return imap })
+
+	_, err := service.SyncAccounts(context.Background(), []models.SyncTarget{{AccountName: "work"}})
+	require.NoError(t, err)
+
+	assert.Equal(t, []uint32{7}, imap.moved, "only this account's pending moves, and 9 failed")
+	moved := store.messages["imap-work-100-7"]
+	assert.True(t, moved.IsDeleted)
+	assert.False(t, moved.Meta.TrashPending)
+	assert.Equal(t, "Trash", moved.Mailbox)
+	assert.Zero(t, moved.UID)
+
+	assert.True(t, store.messages["imap-work-100-9"].Meta.TrashPending, "a move that failed again waits for the next sync")
+	assert.Equal(t, "INBOX", store.messages["old-trash"].Mailbox, "trash that was never owed a move is left alone")
+	assert.True(t, store.messages["other-account"].Meta.TrashPending)
+}

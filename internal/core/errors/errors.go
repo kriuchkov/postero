@@ -64,3 +64,23 @@ func PasswordNotConfigured(account string) error {
 func SnapshotNil() error {
 	return NewDomainError("snapshot_nil", "snapshot is nil", ErrSnapshotNil)
 }
+
+// ConnectionFailed reports that server could not be reached at all (the dial
+// failed: refused, timed out, no route). Nothing was done there, so the
+// operation can be tried again; errors.Is matches ErrConnectionFailed.
+func ConnectionFailed(server string, cause error) error {
+	return NewDomainError("connection_failed", "can't reach "+server, connectionError{cause: cause})
+}
+
+// connectionError keeps the dial's own reason in the message and matches
+// both ErrConnectionFailed and the cause.
+type connectionError struct{ cause error }
+
+func (c connectionError) Error() string {
+	if c.cause == nil {
+		return ErrConnectionFailed.Error()
+	}
+	return c.cause.Error()
+}
+
+func (c connectionError) Unwrap() []error { return []error{ErrConnectionFailed, c.cause} }

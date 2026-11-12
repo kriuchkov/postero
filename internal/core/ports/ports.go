@@ -136,6 +136,11 @@ type MessageService interface {
 	// user to open. from is the address an unsubscribe mail is sent from.
 	Unsubscribe(ctx context.Context, id, from string) (models.UnsubscribeResult, error)
 
+	// UnsubscribeVia leaves the list by one of the ways it offers
+	// (models.Unsubscribe.Methods), for when the user picks another after the
+	// first one failed.
+	UnsubscribeVia(ctx context.Context, id, from string, method models.UnsubscribeMethod) (models.UnsubscribeResult, error)
+
 	// RespondToInvitation answers the meeting invitation a message carries,
 	// sending the iTIP reply to its organizer from the given address.
 	RespondToInvitation(ctx context.Context, id, from string, response models.CalendarResponse) error
@@ -162,7 +167,8 @@ type MessageService interface {
 }
 
 // UnsubscribeClient performs a one-click unsubscribe (RFC 8058): a bare HTTPS
-// POST to the list's URL, without cookies, redirects or rendering anything.
+// POST to the list's URL, without cookies and without fetching or rendering
+// any page (a moved endpoint gets the same POST again).
 type UnsubscribeClient interface {
 	OneClick(ctx context.Context, url string) error
 }

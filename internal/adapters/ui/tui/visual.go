@@ -19,7 +19,8 @@ func (m *Model) handleVisualKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 			}
 			m.visualActive = true
 			m.visualAnchor = m.listCursor
-			m.setStatus("-- VISUAL --")
+			// The key line shows the `-- VISUAL -- N selected` badge.
+			m.clearStatus()
 			return true, nil
 		}
 		return false, nil
@@ -50,9 +51,9 @@ func (m *Model) handleVisualKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 		// Cursor movement extends the selection via the main switch.
 		return false, nil
 	default:
-		// Swallow everything else (enter/compose/reply/focus switches) so the
-		// selection cannot be abandoned accidentally.
-		m.setStatus("-- VISUAL -- d/a/! act • m read • esc cancel")
+		// Swallow everything else (enter/compose/reply/tab switches) so the
+		// selection cannot be abandoned accidentally. The key line already
+		// lists the keys that act on it.
 		return true, nil
 	}
 }
@@ -94,7 +95,7 @@ func (m *Model) markVisualRangeRead() tea.Cmd {
 	}
 	m.exitVisualMode()
 	m.clearPendingCount()
-	m.setStatus(fmt.Sprintf("%d messages marked as read", hi-lo+1))
+	m.setOK(fmt.Sprintf("%d messages marked as read", hi-lo+1))
 	m.prepareFreshMessageFetch()
 	return m.fetchMessagesForID(m.currentMessageID())
 }

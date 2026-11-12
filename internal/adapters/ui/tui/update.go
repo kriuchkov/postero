@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 
 	"github.com/charmbracelet/bubbles/key"
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/kriuchkov/postero/internal/core/models"
@@ -21,29 +23,75 @@ import (
 	"github.com/kriuchkov/postero/pkg/maildoc"
 )
 
-//nolint:nestif // central TUI state machine is intentionally structured as a single dispatcher.
+// Update clears a stale status on a key press (statusStale), routes msg and
+// then, while compose is open, keeps the body's scroll offset in step with
+// its cursor (the W body is drawn from the textarea's value, not its View;
+// see compose_view.go).
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if _, isKey := msg.(tea.KeyMsg); isKey && m.statusStale(m.clock()) {
+		// The user is at the keyboard and has had the status in view: give
+		// its room back to the keys. A key that sets a status sets it anew.
+		m.clearStatus()
+	}
+	next, cmd := m.route(msg)
+	if updated, ok := next.(Model); ok && updated.state == stateCompose {
+		updated.sizeComposeFieldInputs()
+		updated.syncComposeBody()
+		return updated, cmd
+	}
+	return next, cmd
+}
+
+func (m Model) route(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 
 	if next, agentCmd, handled := m.updateAgent(msg); handled {
 		return next, agentCmd
 	}
 
-	if m.aiPromptActive {
+	// The command line and compose (with its AI block) own the keyboard, but not
+	// the rest: outbox flushes, snooze wakes, the IDLE watch, sync and AI
+	// results must still land while they are open. A background message
+	// feeds the focused input (its cursor blink) and then the main dispatcher.
+	if _, isKey := msg.(tea.KeyMsg); !isKey && m.textInputOpen() {
+		inputCmd := m.feedFocusedInput(msg)
+		warning := m.statusMessage
+		next, mainCmd := m.updateBrowse(msg)
+		if updated, ok := next.(Model); ok && updated.composeDiscardArmed && updated.statusMessage != warning {
+			// A background status replaced the "Unsaved draft … esc discard"
+			// warning; disarm, so the next esc shows the warning again
+			// instead of discarding a draft the user was not warned about.
+			updated.composeDiscardArmed = false
+			next = updated
+		}
+		return next, tea.Batch(inputCmd, mainCmd)
+	}
+
+	if m.state == stateCompose && m.aiBlock == aiRequest && !m.commandActive {
+		// The AI block's ❯ input has the keyboard: enter sends, esc cancels.
 		if keyMsg, ok := msg.(tea.KeyMsg); ok {
 			switch {
 			case keyMatches(keyMsg, m.keys.Esc):
-				m.closeAIReplyPrompt()
-				m.setStatus("AI reply cancelled")
+				m.cancelAIRequest()
 				return m, nil
 			case keyMatches(keyMsg, m.keys.Enter):
-				return m.submitAIReplyPrompt()
+				return m.submitAIBlock()
 			}
+			m.aiPromptInput, cmd = m.aiPromptInput.Update(keyMsg)
+			return m, cmd
 		}
-		m.aiPromptInput, cmd = m.aiPromptInput.Update(msg)
-		return m, cmd
 	}
 
+	if m.pickerOpen {
+		if keyMsg, ok := msg.(tea.KeyMsg); ok {
+			return m.updatePicker(keyMsg)
+		}
+	}
+	if m.helpOpen {
+		if keyMsg, ok := msg.(tea.KeyMsg); ok {
+			return m.updateHelp(keyMsg)
+		}
+	}
 	if m.linkPanelActive {
 		if keyMsg, ok := msg.(tea.KeyMsg); ok {
 			return m.updateLinkPanel(keyMsg)
@@ -95,217 +143,137 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	if m.state == stateCompose {
-		switch msg := msg.(type) {
-		case tea.KeyMsg:
-			if !key.Matches(msg, m.keys.Esc) {
-				m.composeDiscardArmed = false
+		if keyMsg, ok := msg.(tea.KeyMsg); ok {
+			// composeKey's model comes back even for a key it leaves to the
+			// field: it has disarmed the pending discard and reset a pending
+			// motion, and those must not be lost.
+			next, keyCmd, handled := m.composeKey(keyMsg)
+			if handled {
+				return next, keyCmd
 			}
-			switch {
-			case !m.composeEditing && isSingleRune(msg, ':'):
-				m.openCommandPrompt()
-				return m, nil
-			case m.composeEditing && m.focusIndex == 1 && msg.Type == tea.KeyTab && m.completeRecipient():
-				return m, nil
-			case key.Matches(msg, m.keys.Esc) && m.composeEditing:
-				m.clearPendingCount()
-				m.composeEditing = false
-				m.applyComposeFocus()
-				m.setStatus("Exited writing mode")
-				return m, nil
-			case key.Matches(msg, m.keys.Esc):
-				if m.hasUnsavedComposeChanges() && !m.composeDiscardArmed {
-					m.composeDiscardArmed = true
-					m.setStatus("Unsaved draft: ctrl+o save, ctrl+x send, esc discard")
-					return m, nil
-				}
-				m.state = stateList
-				m.resetComposeState()
-				m.setStatus("Compose cancelled")
-				return m, m.fetchMessages()
-			case !m.composeEditing && m.captureCountPrefix(msg):
-				return m, nil
-			case !m.composeEditing && m.handleComposeMotion(msg):
-				return m, nil
-			case !m.composeEditing && isSingleRune(msg, 'o'):
-				m.clearPendingCount()
-				m.openComposeBody(false)
-				return m, nil
-			case !m.composeEditing && isSingleRune(msg, 'O'):
-				m.clearPendingCount()
-				m.openComposeBody(true)
-				return m, nil
-			case matchesUp(msg, m.keys.Up) && !m.composeEditing:
-				count := m.consumeCount()
-				if m.focusIndex == 0 && msg.Type == tea.KeyUp {
-					m.cycleComposeAccount(-count)
-					return m, nil
-				}
-				m.moveComposeFocus(-count)
-				return m, nil
-			case matchesDown(msg, m.keys.Down) && !m.composeEditing:
-				count := m.consumeCount()
-				if m.focusIndex == 0 && msg.Type == tea.KeyDown {
-					m.cycleComposeAccount(count)
-					return m, nil
-				}
-				m.moveComposeFocus(count)
-				return m, nil
-			case matchesLeft(msg, m.keys.Left) && !m.composeEditing && m.focusIndex == 0:
-				m.cycleComposeAccount(-m.consumeCount())
-				return m, nil
-			case matchesRight(msg, m.keys.Right) && !m.composeEditing && m.focusIndex == 0:
-				m.cycleComposeAccount(m.consumeCount())
-				return m, nil
-			case key.Matches(msg, m.keys.Enter) && !m.composeEditing && m.focusIndex == 0:
-				m.clearPendingCount()
-				m.focusIndex++
-				m.composeEditing = true
-				m.applyComposeFocus()
-				return m, nil
-			case key.Matches(msg, m.keys.Edit) && !m.composeEditing && m.focusIndex > 0:
-				m.clearPendingCount()
-				m.composeEditing = true
-				m.applyComposeFocus()
-				m.clearStatus()
-				return m, nil
-			case key.Matches(msg, m.keys.Enter) && !m.composeEditing && m.focusIndex > 0:
-				m.clearPendingCount()
-				m.composeEditing = true
-				m.applyComposeFocus()
-				m.clearStatus()
-				return m, nil
-			case key.Matches(msg, m.keys.Enter) && m.composeEditing && m.focusIndex < 3:
-				// Stay in writing mode so the user keeps typing into the next field.
-				m.focusIndex++
-				m.applyComposeFocus()
-				return m, nil
-			case key.Matches(msg, m.keys.SaveDraft) && m.activeDraft != nil:
-				m.clearPendingCount()
-				if m.saveActiveDraftNow() {
-					return m, m.closeComposeToList("Draft saved")
-				}
-				return m, nil
-			case key.Matches(msg, m.keys.Send) && m.activeDraft != nil:
-				m.clearPendingCount()
-				if sendCmd, ok := m.sendActiveDraft(); ok {
-					return m, sendCmd
-				}
-				return m, nil
-			}
-
-			if msg.String() == "tab" && !m.composeEditing {
-				m.clearPendingCount()
-				m.focusIndex = (m.focusIndex + 1) % 4
-				m.applyComposeFocus()
-				return m, nil
-			}
-			if msg.String() == "shift+tab" && !m.composeEditing {
-				m.clearPendingCount()
-				m.focusIndex--
-				if m.focusIndex < 0 {
-					m.focusIndex = 3
-				}
-				m.applyComposeFocus()
-				return m, nil
-			}
+			m = next
 		}
-
 		if !m.composeEditing {
 			return m, nil
 		}
+		return m, m.feedComposeField(msg)
+	}
 
-		var cmds []tea.Cmd
+	return m.updateBrowse(msg)
+}
+
+// textInputOpen reports whether a modal text input (the command line, or
+// compose with its AI block) owns the keyboard.
+func (m Model) textInputOpen() bool {
+	return m.commandActive || m.state == stateCompose
+}
+
+// feedFocusedInput hands a non-key message (a cursor blink) to the text input
+// that has focus, and returns that input's command.
+func (m *Model) feedFocusedInput(msg tea.Msg) tea.Cmd {
+	var cmd tea.Cmd
+	switch {
+	case m.commandActive:
+		m.searchInput, cmd = m.searchInput.Update(msg)
+	case m.state == stateCompose && m.aiBlock == aiRequest:
+		m.aiPromptInput, cmd = m.aiPromptInput.Update(msg)
+	case m.state == stateCompose && m.composeEditing:
 		switch m.focusIndex {
-		case 0:
-			return m, nil
-		case 1:
+		case focusTo:
 			m.toInput, cmd = m.toInput.Update(msg)
-			cmds = append(cmds, cmd)
-			if m.activeDraft != nil {
-				m.activeDraft.To = trimRecipients(strings.Split(m.toInput.Value(), ","))
-			}
-		case 2:
+		case focusCc:
+			m.ccInput, cmd = m.ccInput.Update(msg)
+		case focusSubject:
 			m.subjectInput, cmd = m.subjectInput.Update(msg)
-			cmds = append(cmds, cmd)
-			if m.activeDraft != nil {
-				m.activeDraft.Subject = m.subjectInput.Value()
-			}
-		case 3:
+		case focusBody:
 			m.bodyInput, cmd = m.bodyInput.Update(msg)
-			cmds = append(cmds, cmd)
-			if m.activeDraft != nil {
-				m.activeDraft.Body = m.bodyInput.Value()
-			}
-		}
-
-		return m, tea.Batch(cmds...)
-	}
-
-	if m.searchActive {
-		switch msg := msg.(type) {
-		case tea.KeyMsg:
-			switch {
-			case keyMatches(msg, m.keys.Esc):
-				clearCmd := m.clearSearch()
-				m.setStatus("Search cleared")
-				return m, clearCmd
-			case keyMatches(msg, m.keys.Enter):
-				m.searchActive = false
-				m.searchInput.Blur()
-				if strings.TrimSpace(m.searchQuery) == "" {
-					m.setStatus("Search cleared")
-					return m, nil
-				}
-				if m.searchDebouncing {
-					m.searchDebouncing = false
-					m.prepareFreshMessageFetch()
-					m.messages = nil
-					m.allMessages = nil
-					m.listCursor = 0
-					return m, m.fetchMessages()
-				}
-				m.setStatus(m.searchStatusMessage())
-				return m, nil
-			}
-
-			previousQuery := m.searchQuery
-			m.searchInput, cmd = m.searchInput.Update(msg)
-			m.searchQuery = strings.TrimSpace(m.searchInput.Value())
-			if m.searchQuery == previousQuery {
-				return m, cmd
-			}
-			m.searchToken++
-			m.searchDebouncing = strings.TrimSpace(m.searchQuery) != ""
-			if m.searchQuery == "" {
-				m.searchDebouncing = false
-				m.statusMessage = ""
-				m.statusError = false
-				m.prepareFreshMessageFetch()
-				m.messages = nil
-				m.allMessages = nil
-				m.listCursor = 0
-				return m, m.fetchMessages()
-			}
-			return m, m.searchDebounceCmd()
-		case messagesLoadedMsg, loadingTickMsg, undoExpiredMsg, tea.WindowSizeMsg, searchDebounceMsg, syncCompletedMsg, demoSeededMsg, attachmentsSavedMsg, externalOpenedMsg,
-			unsubscribedMsg, invitationAnsweredMsg, outboxDueMsg, outboxFlushedMsg, maintenanceTickMsg, maintenanceDoneMsg,
-			mailArrivedMsg, watchRetryMsg, decryptedMsg:
-			// Let async runtime messages flow to the main dispatcher below.
-		default:
-			m.searchInput, cmd = m.searchInput.Update(msg)
-			return m, cmd
 		}
 	}
+	return cmd
+}
 
+// updateBrowse is the main dispatcher: the search prompt, the browse keys
+// and every background message.
+func (m Model) updateBrowse(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if !m.searchActive {
+		return m.dispatch(msg)
+	}
+	keyMsg, isKey := msg.(tea.KeyMsg)
+	if !isKey {
+		// The search prompt owns the keyboard only (D45): every other message
+		// feeds the input (its cursor blink) and then the main dispatcher, so
+		// AI results, trash pushes and the rest are never dropped.
+		var inputCmd tea.Cmd
+		m.searchInput, inputCmd = m.searchInput.Update(msg)
+		next, mainCmd := m.dispatch(msg)
+		return next, tea.Batch(inputCmd, mainCmd)
+	}
+	return m.updateSearchKey(keyMsg)
+}
+
+// updateSearchKey handles a key while `/` is being typed.
+func (m Model) updateSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	switch {
+	case keyMatches(msg, m.keys.Esc):
+		clearCmd := m.clearSearch()
+		m.setStatus("Search cleared")
+		return m, clearCmd
+	case keyMatches(msg, m.keys.Enter):
+		m.searchActive = false
+		m.searchInput.Blur()
+		if strings.TrimSpace(m.searchQuery) == "" {
+			m.setStatus("Search cleared")
+			return m, nil
+		}
+		if m.searchDebouncing {
+			m.searchDebouncing = false
+			m.beginNewView()
+			m.messages = nil
+			m.allMessages = nil
+			m.listCursor = 0
+			return m, m.fetchMessages()
+		}
+		m.setStatus(m.searchStatusMessage())
+		return m, nil
+	}
+
+	previousQuery := m.searchQuery
+	m.searchInput, cmd = m.searchInput.Update(msg)
+	m.searchQuery = strings.TrimSpace(m.searchInput.Value())
+	if m.searchQuery == previousQuery {
+		return m, cmd
+	}
+	m.searchToken++
+	m.searchDebouncing = strings.TrimSpace(m.searchQuery) != ""
+	if m.searchQuery == "" {
+		m.searchDebouncing = false
+		m.clearStatus()
+		m.beginNewView()
+		m.messages = nil
+		m.allMessages = nil
+		m.listCursor = 0
+		return m, m.fetchMessages()
+	}
+	return m, m.searchDebounceCmd()
+}
+
+// dispatch is the main switch: the browse keys and every background message.
+func (m Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
-		if m.state != stateSidebar || !sidebarConsumesTagHotkey(m, msg) {
-			if m.captureCountPrefix(msg) {
-				return m, nil
+		// D owns the keys it lists and swallows the rest, before counts and
+		// list motions can act on the list behind it (D26).
+		if m.state == stateList && m.previewOpen {
+			if handled, previewCmd := m.handlePreviewKey(msg); handled {
+				return m, previewCmd
 			}
-			if handled, motionCmd := m.handleBrowseMotion(msg); handled {
-				return m, motionCmd
-			}
+		}
+		if m.captureCountPrefix(msg) {
+			return m, nil
+		}
+		if handled, motionCmd := m.handleBrowseMotion(msg); handled {
+			return m, motionCmd
 		}
 		if handled, visualCmd := m.handleVisualKey(msg); handled {
 			return m, visualCmd
@@ -320,26 +288,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case keyMatches(msg, m.keys.Refresh):
 			m.clearPendingCount()
 			return m, m.refreshMailboxCmd()
-		case m.state == stateSidebar && strings.TrimSpace(m.activeTagID) != "" && keyMatches(msg, m.keys.Esc):
-			m.activeTagID = ""
-			m.setStatus("Tag filter cleared")
-			m.prepareFreshMessageFetch()
-			return m, m.fetchMessages()
-		case keyMatches(msg, m.keys.Esc) && m.state == stateSidebar && strings.TrimSpace(m.activeAccountID) != "":
-			if _, ok := m.selectedAccountID(); ok {
-				m.sidebarCursor = 0
+		case keyMatches(msg, m.keys.Scope) && !m.userBound(msg):
+			m.clearPendingCount()
+			if m.state == stateList {
+				m.openPicker()
 			}
-			m.activeAccountID = ""
-			m.setStatus("Account scope cleared")
-			m.prepareFreshMessageFetch()
-			return m, m.fetchMessages()
-		case m.state == stateSidebar && sidebarConsumesTagHotkey(m, msg):
-			if tagID, ok := findSidebarTagByHotkey(m, msg.Runes[0]); ok {
-				m.activeTagID = tagID
-				m.setStatus("Tag selected: " + strings.ReplaceAll(tagID, "_", " "))
-				m.prepareFreshMessageFetch()
-				return m, m.fetchMessages()
+			return m, nil
+		case keyMatches(msg, m.keys.Help) && !m.userBound(msg):
+			m.openHelp()
+			return m, nil
+		case keyMatches(msg, m.keys.Preview) && !m.userBound(msg):
+			m.clearPendingCount()
+			if m.state == stateList {
+				m.openPreview()
 			}
+			return m, nil
 		case keyMatches(msg, m.keys.Agent):
 			m.clearPendingCount()
 			return m.openAgentPanel()
@@ -358,7 +321,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.setStatus("Undo applied")
 			if len(snapshots) > 0 {
-				return m, m.fetchMessagesForID(snapshots[0].ID)
+				return m, m.fetchMessagesRestoring(snapshots[0].ID, len(snapshots))
 			}
 			return m, m.fetchMessages()
 		case matchesRepeat(msg, m.keys.Repeat) && m.lastAction != repeatableActionNone:
@@ -377,35 +340,38 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			m.markSelectedMessageRead(context.Background())
-			m.setStatus("Message marked as read")
+			m.setOK("Message marked as read")
 			m.prepareFreshMessageFetch()
 			return m, m.fetchMessagesForID(selected.ID)
-		case keyMatches(msg, m.keys.Esc) && strings.TrimSpace(m.searchQuery) != "":
+		case keyMatches(msg, m.keys.Esc) && m.state != stateContent && strings.TrimSpace(m.searchQuery) != "":
+			// esc in B clears the search, then the tag, then the account scope.
+			// In R esc goes back to the list first and keeps the search (D32).
 			clearCmd := m.clearSearch()
 			m.setStatus("Search cleared")
 			return m, clearCmd
+		case keyMatches(msg, m.keys.Esc) && m.state == stateList && strings.TrimSpace(m.activeTagID) != "":
+			m.activeTagID = ""
+			m.setStatus("Tag filter cleared")
+			m.beginNewView()
+			return m, m.fetchMessages()
+		case keyMatches(msg, m.keys.Esc) && m.state == stateList && strings.TrimSpace(m.activeAccountID) != "":
+			m.activeAccountID = ""
+			m.setStatus("Account scope cleared")
+			m.beginNewView()
+			return m, m.fetchMessages()
 		case keyMatches(msg, m.keys.Enter):
 			m.clearPendingCount()
-			if m.state == stateSidebar {
-				oldState := m.state
-				m.nextFocus()
-				if oldState == stateSidebar && m.state == stateList {
-					m.prepareFreshMessageFetch()
-					return m, m.fetchMessages()
-				}
-				return m, nil
-			}
 			if draft, ok := m.selectedDraft(); ok {
 				m.markSelectedMessageRead(context.Background())
-				m.enterComposeState(draft, 1)
-				m.setComposeContext("Draft", "Resume where you left off.")
+				m.enterComposeState(draft, focusTo)
+				m.setComposeTitle("Draft")
 				m.composeEditing = false
 				m.setStatus("Editing draft")
 				return m, nil
 			}
 			if m.state == stateList {
 				if _, ok := m.selectedMessage(); ok {
-					m.nextFocus()
+					m.state = stateContent
 					m.markSelectedMessageRead(context.Background())
 					m.syncContentViewport(true)
 					return m, nil
@@ -413,66 +379,50 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case matchesUp(msg, m.keys.Up):
 			count := m.consumeCount()
-			if m.state == stateSidebar {
-				return m.sidebarMoveBy(-count)
-			}
 			if m.state == stateList {
 				if m.listCursor > 0 {
 					m.listCursor = max(0, m.listCursor-count)
-					m.markSelectedMessageRead(context.Background())
-					m.syncContentViewport(true)
+					m.onListCursorMoved()
 				}
 				return m, m.maybeFetchMoreMessages()
 			}
 			m.contentViewport.SetYOffset(max(m.contentViewport.YOffset-count, 0))
 		case matchesDown(msg, m.keys.Down):
 			count := m.consumeCount()
-			if m.state == stateSidebar {
-				return m.sidebarMoveBy(count)
-			}
 			if m.state == stateList {
 				if m.listCursor < len(m.messages)-1 {
 					m.listCursor = min(len(m.messages)-1, m.listCursor+count)
-					m.markSelectedMessageRead(context.Background())
-					m.syncContentViewport(true)
+					m.onListCursorMoved()
 				}
 				return m, m.maybeFetchMoreMessages()
 			}
 			m.contentViewport.SetYOffset(m.contentViewport.YOffset + count)
+		case m.state == stateList && keyMatches(msg, m.keys.NextTab):
+			return m, m.switchTab(m.consumeCount())
+		case m.state == stateList && keyMatches(msg, m.keys.PrevTab):
+			return m, m.switchTab(-m.consumeCount())
 		case matchesRight(msg, m.keys.Right):
 			count := m.consumeCount()
-			oldState := m.state
-			for range count {
-				m.nextFocus()
-			}
-			if oldState == stateSidebar && m.state == stateList {
-				m.prepareFreshMessageFetch()
-				return m, m.fetchMessages()
-			}
-			if oldState == stateList && m.state == stateContent {
-				m.markSelectedMessageRead(context.Background())
-				m.syncContentViewport(true)
+			if m.state == stateList {
+				return m, m.switchTab(count)
 			}
 		case matchesLeft(msg, m.keys.Left):
 			count := m.consumeCount()
-			for range count {
-				m.prevFocus()
+			switch m.state {
+			case stateList:
+				return m, m.switchTab(-count)
+			case stateContent:
+				m.leaveReader()
+			case stateCompose, stateSetup:
 			}
-		case keyMatches(msg, m.keys.CycleFocus):
-			m.clearPendingCount()
-			return m.cycleFocusPane()
 		case keyMatches(msg, m.keys.PageUp):
 			count := m.consumeCount()
-			if m.state == stateSidebar {
-				return m.sidebarMoveBy(-10 * count)
-			}
 			if m.state == stateList {
 				if len(m.messages) == 0 {
 					return m, nil
 				}
 				m.listCursor = max(0, m.listCursor-(10*count))
-				m.markSelectedMessageRead(context.Background())
-				m.syncContentViewport(true)
+				m.onListCursorMoved()
 				return m, m.maybeFetchMoreMessages()
 			}
 			for range count {
@@ -480,16 +430,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case keyMatches(msg, m.keys.PageDown):
 			count := m.consumeCount()
-			if m.state == stateSidebar {
-				return m.sidebarMoveBy(10 * count)
-			}
 			if m.state == stateList {
 				if len(m.messages) == 0 {
 					return m, nil
 				}
 				m.listCursor = min(len(m.messages)-1, m.listCursor+(10*count))
-				m.markSelectedMessageRead(context.Background())
-				m.syncContentViewport(true)
+				m.onListCursorMoved()
 				return m, m.maybeFetchMoreMessages()
 			}
 			for range count {
@@ -497,16 +443,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case keyMatches(msg, m.keys.HalfUp):
 			count := m.consumeCount()
-			if m.state == stateSidebar {
-				return m.sidebarMoveBy(-5 * count)
-			}
 			if m.state == stateList {
 				if len(m.messages) == 0 {
 					return m, nil
 				}
 				m.listCursor = max(0, m.listCursor-(5*count))
-				m.markSelectedMessageRead(context.Background())
-				m.syncContentViewport(true)
+				m.onListCursorMoved()
 				return m, m.maybeFetchMoreMessages()
 			}
 			for range count {
@@ -514,16 +456,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case keyMatches(msg, m.keys.HalfDown):
 			count := m.consumeCount()
-			if m.state == stateSidebar {
-				return m.sidebarMoveBy(5 * count)
-			}
 			if m.state == stateList {
 				if len(m.messages) == 0 {
 					return m, nil
 				}
 				m.listCursor = min(len(m.messages)-1, m.listCursor+(5*count))
-				m.markSelectedMessageRead(context.Background())
-				m.syncContentViewport(true)
+				m.onListCursorMoved()
 				return m, m.maybeFetchMoreMessages()
 			}
 			for range count {
@@ -586,6 +524,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.syncContentViewport(true)
 			m.setStatus("Back to the message")
 			return m, nil
+		case keyMatches(msg, m.keys.Esc) && m.state == stateContent:
+			// esc in R goes back to the list, never back to D (spec-main §3.5).
+			m.clearPendingCount()
+			m.leaveReader()
+			return m, nil
 		case keyMatches(msg, m.keys.Unsub):
 			m.clearPendingCount()
 			if m.state == stateList || m.state == stateContent {
@@ -612,14 +555,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.threadView = !m.threadView
 			m.syncContentViewport(true)
 			if m.threadView {
-				m.setStatus("Showing the whole conversation")
+				m.setStatus(statusThreadOn)
 			} else {
-				m.setStatus("Showing this message")
+				m.setStatus(statusThreadOff)
 			}
 			return m, nil
 		case keyMatches(msg, m.keys.Links):
 			m.clearPendingCount()
-			if m.state == stateContent {
+			if m.state == stateContent || m.previewOpen {
 				m.openLinkPanel()
 			}
 			return m, nil
@@ -634,78 +577,101 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.state != stateList && m.state != stateContent {
 				return m, nil
 			}
-			if _, ok := m.selectedMessage(); !ok {
-				m.setError("Select a message before generating an AI reply")
-				return m, nil
-			}
-			if m.assistant == nil {
-				m.setError("AI drafting is not configured — add an ai provider/template in config")
-				return m, nil
-			}
-			m.openAIReplyPrompt(false)
-			return m, nil
+			return m.openReplyWithAIBlock(), nil
 		case matchesReply(msg, m.keys.Reply):
 			m.clearPendingCount()
 			if selected, ok := m.selectedMessage(); ok {
-				draft := compose.BuildReply(&selected, compose.ReplyOptions{Self: []string{m.senderForAccount(selected.AccountID)}})
-				m.enterComposeState(&models.Message{AccountID: selected.AccountID, From: m.senderForAccount(selected.AccountID), ThreadID: draft.ThreadID, Meta: draft.Meta(), Subject: draft.Subject, To: draft.To, Cc: draft.Cc, Body: draft.Body}, 3)
-				m.setComposeContext("Reply", "Type above the quoted message.")
-				m.composeEditing = true
-				m.moveReplyCursorToStart()
-				m.clearStatus()
+				m.openReply(selected, false, "Reply")
 			}
 		case matchesReplyAll(msg, m.keys.ReplyAll):
 			m.clearPendingCount()
 			if selected, ok := m.selectedMessage(); ok {
-				draft := compose.BuildReply(&selected, compose.ReplyOptions{ReplyAll: true, Self: []string{m.senderForAccount(selected.AccountID)}})
-				m.enterComposeState(&models.Message{AccountID: selected.AccountID, From: m.senderForAccount(selected.AccountID), ThreadID: draft.ThreadID, Meta: draft.Meta(), Subject: draft.Subject, To: draft.To, Cc: draft.Cc, Body: draft.Body}, 3)
-				m.setComposeContext("Reply all", "Type above the quoted message.")
-				m.composeEditing = true
-				m.moveReplyCursorToStart()
-				m.clearStatus()
+				m.openReply(selected, true, "Reply all")
 			}
 		case matchesForward(msg, m.keys.Forward):
 			m.clearPendingCount()
 			if selected, ok := m.selectedMessage(); ok {
 				draft := compose.BuildForward(&selected, nil, "")
-				m.enterComposeState(&models.Message{AccountID: selected.AccountID, From: m.senderForAccount(selected.AccountID), ThreadID: draft.ThreadID, Subject: draft.Subject, To: draft.To, Body: draft.Body}, 1)
-				m.setComposeContext("Forward", "Add recipients, then edit the forwarded message below.")
+				m.enterComposeState(&models.Message{AccountID: selected.AccountID, From: m.senderForAccount(selected.AccountID), ThreadID: draft.ThreadID, Subject: draft.Subject, To: draft.To, Body: draft.Body}, focusTo)
+				m.setComposeTitle("Forward")
 				m.composeEditing = true
 				m.applyComposeFocus()
 				m.clearStatus()
 			}
 		case matchesCompose(msg, m.keys.Compose):
 			m.clearPendingCount()
-			m.enterComposeState(&models.Message{AccountID: m.defaultAcctID, From: m.defaultFrom, Subject: "", To: []string{}, Body: ""}, 0)
-			m.setComposeContext("Composer", "Write now, save when ready.")
+			m.enterComposeState(&models.Message{AccountID: m.defaultAcctID, From: m.defaultFrom, Subject: "", To: []string{}, Body: ""}, focusAccount)
+			m.setComposeTitle("Composer")
 			m.composeEditing = false
 			m.clearStatus()
 		}
 	case aiDraftGeneratedMsg:
+		if msg.token != m.aiRequestToken {
+			return m, nil // a newer request superseded this one
+		}
 		m.finishAIGeneration()
 		if msg.draft == nil {
 			return m, nil
 		}
+		if !m.aiResultMayOpenCompose() {
+			// Compose holds a different draft (the user opened one while the
+			// AI was working): never replace it.
+			m.setStatus("AI draft not opened: another draft is open")
+			return m, nil
+		}
+		// Compose takes the keyboard, so no prompt may keep it: `/` is
+		// committed the way enter commits it (the query stays applied) and
+		// `:` is closed, so its half-typed command never runs in compose.
+		if m.searchActive {
+			m.searchActive = false
+			m.searchInput.Blur()
+		}
+		if m.commandActive {
+			m.closeCommandPrompt()
+		}
 		m.enterComposeState(msg.draft, msg.focusIndex)
-		m.setComposeContext(msg.title, msg.hint)
+		m.setComposeTitle(msg.title)
 		m.composeEditing = msg.composeEditing
 		m.applyComposeFocus()
-		if msg.moveCursorTop {
-			m.moveReplyCursorToStart()
-		}
 		m.setStatus(msg.status)
 		return m, nil
+	case aiReplyTextMsg:
+		if msg.token != m.aiRequestToken {
+			return m, nil // cancelled, superseded, or compose closed (D40)
+		}
+		m.finishAIGeneration()
+		if m.state != stateCompose || msg.draftKey != m.composeSession || m.aiBlock != aiGenerating {
+			return m, nil
+		}
+		m.applyAIReply(msg.subject, msg.body)
+		return m, nil
 	case aiDraftFailedMsg:
+		if msg.token != m.aiRequestToken {
+			return m, nil
+		}
 		m.finishAIGeneration()
 		if msg.err != nil {
+			if m.state == stateCompose && m.aiBlock == aiGenerating {
+				m.aiBlock = aiFailed
+				m.aiError = msg.err.Error()
+				m.layoutCompose()
+			}
 			m.setError(msg.err.Error())
 		}
 		return m, nil
 	case syncCompletedMsg:
-		if msg.err != nil {
-			m.setError("Sync failed: " + msg.err.Error())
-		} else {
-			m.setStatus(fmt.Sprintf("Synced %d messages", msg.count))
+		if m.syncsInFlight > 0 {
+			m.syncsInFlight--
+		}
+		m.syncing = m.syncsInFlight > 0
+		switch {
+		case msg.err != nil:
+			m.setRetryError("Sync failed: " + msg.err.Error())
+		case msg.manual:
+			m.lastSyncAt = m.clock()
+			m.setOK(fmt.Sprintf("Synced %d messages", msg.count))
+		default:
+			m.lastSyncAt = m.clock()
 		}
 		m.prepareFreshMessageFetch()
 		// The sync ran in the background, so the user may already be reading the
@@ -716,7 +682,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.fetchMessages()
 	case trashPushedMsg:
 		if msg.err != nil {
-			m.setError("Deleted locally, but the server move failed: " + msg.err.Error())
+			// The service marked the message; the next sync moves the server
+			// copy (syncer.pushPendingTrash).
+			m.setError("In trash here; the server copy moves on the next sync (" + msg.err.Error() + ")")
 		}
 		return m, nil
 	case demoSeededMsg:
@@ -765,7 +733,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case msg.count == 0:
 			m.setStatus("No attachments saved")
 		default:
-			m.setStatus(fmt.Sprintf("Saved %d attachment(s) to %s", msg.count, msg.dir))
+			m.setOK(fmt.Sprintf("Saved %d attachment(s) to %s", msg.count, msg.dir))
 		}
 		return m, nil
 	case messagesLoadedMsg:
@@ -779,6 +747,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.loadingFrame = 0
 		m.fetchOffset = msg.nextOffset
 		m.hasMoreMessages = msg.hasMore
+		m.threadCountsPage = msg.messages
 		if msg.appendPage {
 			m.allMessages = mergeMessages(m.allMessages, msg.messages)
 			if strings.TrimSpace(msg.activeTagID) == "" || len(m.sidebarTagSource) == 0 {
@@ -795,8 +764,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.messages = append([]*models.Message{}, m.allMessages...)
 			m.restoreListCursor(selectedID)
 		} else {
-			m.messages = append([]*models.Message{}, m.allMessages...)
-			m.applyLoadedCursor(msg.targetCursor, msg.targetID)
+			m.applyFreshPage(msg)
 		}
 		if m.visualActive {
 			if len(m.messages) == 0 {
@@ -812,9 +780,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.setStatus(fmt.Sprintf("%d messages %s %s", len(m.messages), verb, m.announceSearchTerm))
 			m.announceSearchKind = searchByNone
-		} else if len(m.messages) == 0 && !m.statusError {
-			m.setStatus("No messages found")
 		}
+		// An empty view says so in the list body (renderEmptyList); the
+		// status does not repeat it.
 		m.syncContentViewport(true)
 		// Refresh the store-side totals for the view this page belongs to.
 		return m, tea.Batch(m.undoCountdownCmd(), m.fetchMailboxCountsCmd())
@@ -825,13 +793,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.mailboxCounts = msg
+		// Conversation sizes ride after the counts, not in the fetch batch,
+		// so the batch a page load returns keeps its shape. Each loaded page
+		// is counted once.
+		threadsCmd := m.threadCountsCmd()
+		m.threadCountsPage = nil
+		return m, threadsCmd
+	case threadCountsMsg:
+		if m.threadCounts == nil {
+			m.threadCounts = map[string]int{}
+		}
+		maps.Copy(m.threadCounts, msg.counts)
 		return m, nil
 	case searchDebounceMsg:
 		if msg.token != m.searchToken || !m.searchDebouncing || strings.TrimSpace(msg.query) != strings.TrimSpace(m.searchQuery) {
 			return m, nil
 		}
 		m.searchDebouncing = false
-		m.prepareFreshMessageFetch()
+		m.beginNewView()
 		m.messages = nil
 		m.allMessages = nil
 		m.listCursor = 0
@@ -851,7 +830,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case undoExpiredMsg:
 		if m.pendingUndo != nil && m.pendingUndo.token == msg.token {
 			m.pendingUndo = nil
-			if strings.Contains(m.statusMessage, "Press u to undo") {
+			// Clear only the status this undo window armed; anything shown
+			// since then is newer and stays.
+			if m.statusUndoToken == msg.token {
 				m.clearStatus()
 			}
 		}
@@ -859,67 +840,105 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		m.syncContentViewport(false)
+		if m.state == stateCompose {
+			m.layoutCompose()
+		}
 	}
 
 	return m, nil
 }
 
 func (m *Model) enterComposeState(draft *models.Message, focusIndex int) {
+	if m.state != stateCompose {
+		// Where compose returns to when it closes (D42).
+		m.composeReturn = m.state
+		m.composeReturnID = m.currentMessageID()
+	}
+	m.closePreview()
 	if draft != nil && draft.ID == "" {
 		// A new draft (not one reopened from the store) starts with the
 		// account's signature under where the user types.
 		draft.Body = compose.WithSignature(draft.Body, m.signatureFor(draft.AccountID))
 	}
+	m.resetAIBlock()
 	m.state = stateCompose
 	m.activeDraft = draft
 	m.composeBaseline = cloneMessage(draft)
+	m.composeOriginal = nil
+	m.composeSavedAt = time.Time{}
+	m.composeSession++
+	m.composeBodyOffset = 0
+	if m.composeWrap == nil {
+		m.composeWrap = newComposeWrapCache()
+	}
 	m.loadKnownAddresses()
 	m.pendingMotion = ""
 	m.pendingCount = ""
+	m.ccInput = textinput.New()
+	m.configureComposeInputs()
 	m.toInput.SetValue(strings.Join(draft.To, ", "))
+	m.ccInput.SetValue(strings.Join(draft.Cc, ", "))
 	m.subjectInput.SetValue(draft.Subject)
 	m.bodyInput.SetValue(draft.Body)
-	m.setComposeContext(defaultComposeContext(draft))
+	m.setComposeTitle(defaultComposeTitle(draft))
 	m.composeEditing = false
 	m.focusIndex = focusIndex
+	m.layoutCompose()
 	m.applyComposeFocus()
 }
 
-func (m *Model) setComposeContext(title, hint string) {
-	m.composeTitle = title
-	m.composeHint = hint
+// openReply opens W on a reply to selected, as r, R and A do: the body is
+// focused in writing mode with the cursor above the quote.
+func (m *Model) openReply(selected models.Message, replyAll bool, title string) {
+	sender := m.senderForAccount(selected.AccountID)
+	draft := compose.BuildReply(&selected, compose.ReplyOptions{ReplyAll: replyAll, Self: []string{sender}})
+	m.enterComposeState(&models.Message{
+		AccountID: selected.AccountID, From: sender, ThreadID: draft.ThreadID, Meta: draft.Meta(),
+		Subject: draft.Subject, To: draft.To, Cc: draft.Cc, Body: draft.Body,
+	}, focusBody)
+	m.composeOriginal = cloneMessage(&selected)
+	m.aiPromptReplyAll = replyAll
+	m.setComposeTitle(title)
+	m.composeEditing = true
+	m.applyComposeFocus()
+	m.moveReplyCursorToStart()
+	m.syncComposeBody()
+	m.clearStatus()
 }
 
-func defaultComposeContext(draft *models.Message) (string, string) {
+// setComposeTitle names what compose is for; the header maps it to its
+// label (D39).
+func (m *Model) setComposeTitle(title string) {
+	m.composeTitle = title
+}
+
+func defaultComposeTitle(draft *models.Message) string {
 	if draft != nil && strings.TrimSpace(draft.ID) != "" {
-		return "Draft", "Resume where you left off."
+		return "Draft"
 	}
-	return "Composer", "Write now, save when ready."
+	return "Composer"
 }
 
 func (m *Model) applyComposeFocus() {
+	m.toInput.Blur()
+	m.ccInput.Blur()
+	m.subjectInput.Blur()
+	m.bodyInput.Blur()
 	switch m.focusIndex {
-	case 0:
-		m.toInput.Blur()
-		m.subjectInput.Blur()
-		m.bodyInput.Blur()
-	case 1:
+	case focusAccount:
+	case focusTo:
 		m.toInput.Focus()
-		m.subjectInput.Blur()
-		m.bodyInput.Blur()
-	case 2:
-		m.toInput.Blur()
+	case focusCc:
+		m.ccInput.Focus()
+	case focusSubject:
 		m.subjectInput.Focus()
-		m.bodyInput.Blur()
 	default:
-		m.toInput.Blur()
-		m.subjectInput.Blur()
 		m.bodyInput.Focus()
 	}
 }
 
 func (m *Model) openComposeBody(atTop bool) {
-	m.focusIndex = 3
+	m.focusIndex = focusBody
 	m.composeEditing = true
 	m.applyComposeFocus()
 	if atTop {
@@ -958,22 +977,50 @@ func (m *Model) moveReplyCursorToStart() {
 	m.bodyInput.CursorStart()
 }
 
+// composeFocusPos is focusIndex's place in composeFocusOrder (D34).
+func composeFocusPos(focusIndex int) int {
+	for pos, focus := range composeFocusOrder {
+		if focus == focusIndex {
+			return pos
+		}
+	}
+	return len(composeFocusOrder) - 1
+}
+
+// moveComposeFocus moves focus step fields along composeFocusOrder,
+// stopping at the first and the last field (j/k and counts).
 func (m *Model) moveComposeFocus(step int) {
 	if step == 0 {
 		return
 	}
-	m.focusIndex += step
-	if m.focusIndex < 0 {
-		m.focusIndex = 0
-	}
-	if m.focusIndex > 3 {
-		m.focusIndex = 3
-	}
+	m.jumpToComposeField(composeFocusPos(m.focusIndex) + step)
+}
+
+// cycleComposeFocus is tab (+1) and shift+tab (-1): they wrap around.
+func (m *Model) cycleComposeFocus(step int) {
+	n := len(composeFocusOrder)
+	m.focusIndex = composeFocusOrder[((composeFocusPos(m.focusIndex)+step)%n+n)%n]
 	m.applyComposeFocus()
 }
 
 func isSingleRune(msg tea.KeyMsg, value rune) bool {
 	return msg.Type == tea.KeyRunes && len(msg.Runes) == 1 && msg.Runes[0] == value
+}
+
+// userBound reports whether msg is a key the user can rebind in config
+// (quit, refresh, compose, reply, forward, search, delete, mark read). The
+// fixed @, ? and space keys yield to such a key, so a configured key keeps
+// its action.
+func (m Model) userBound(msg tea.KeyMsg) bool {
+	for _, binding := range []key.Binding{
+		m.keys.Quit, m.keys.Refresh, m.keys.Compose, m.keys.Reply,
+		m.keys.Forward, m.keys.Search, m.keys.Delete, m.keys.MarkRead,
+	} {
+		if keyMatches(msg, binding) {
+			return true
+		}
+	}
+	return false
 }
 
 func matchesUp(msg tea.KeyMsg, binding key.Binding) bool {
@@ -1089,6 +1136,9 @@ func (m Model) hasUnsavedComposeChanges() bool {
 }
 
 func (m *Model) resetComposeState() {
+	m.resetAIBlock()
+	m.composeOriginal = nil
+	m.composeSavedAt = time.Time{}
 	m.activeDraft = nil
 	m.composeBaseline = nil
 	m.composeEditing = false
@@ -1097,145 +1147,12 @@ func (m *Model) resetComposeState() {
 	m.pendingCount = ""
 }
 
-func (m *Model) jumpToComposeField(index int) {
-	if index < 0 {
-		index = 0
-	}
-	if index > 3 {
-		index = 3
-	}
-	m.focusIndex = index
+// jumpToComposeField focuses the field at pos in composeFocusOrder (gg is
+// the first, G the last, Ngg the Nth), clamped to the order.
+func (m *Model) jumpToComposeField(pos int) {
+	pos = max(0, min(pos, len(composeFocusOrder)-1))
+	m.focusIndex = composeFocusOrder[pos]
 	m.applyComposeFocus()
-}
-
-func sidebarConsumesTagHotkey(m Model, msg tea.KeyMsg) bool {
-	if msg.Type != tea.KeyRunes || len(msg.Runes) != 1 {
-		return false
-	}
-	// Movement keys always win over tag hotkeys so vim-style navigation stays
-	// predictable (e.g. l moves focus to the list instead of picking an l-tag).
-	if keyMatches(msg, m.keys.Up) || keyMatches(msg, m.keys.Down) ||
-		keyMatches(msg, m.keys.Left) || keyMatches(msg, m.keys.Right) ||
-		keyMatches(msg, m.keys.Top) || keyMatches(msg, m.keys.Bottom) {
-		return false
-	}
-	// With an agent set up, P always reviews its proposals; a p-tag keeps
-	// its lowercase hotkey.
-	if m.agent != nil && keyMatches(msg, m.keys.Agent) {
-		return false
-	}
-	_, ok := findSidebarTagByHotkey(m, msg.Runes[0])
-	return ok
-}
-
-func (m *Model) sidebarMoveBy(delta int) (Model, tea.Cmd) {
-	if delta == 0 {
-		return *m, nil
-	}
-	steps := delta
-	if steps < 0 {
-		steps = -steps
-	}
-	direction := 1
-	if delta < 0 {
-		direction = -1
-	}
-	moved := false
-	for range steps {
-		if !m.moveSidebarSelectionOne(direction) {
-			break
-		}
-		moved = true
-	}
-	if !moved {
-		return *m, nil
-	}
-	return *m, m.fetchMessages()
-}
-
-func (m *Model) moveSidebarSelectionOne(step int) bool {
-	tags := sidebarTags(*m)
-	if step > 0 {
-		return m.moveSidebarSelectionForward(tags)
-	}
-	return m.moveSidebarSelectionBackward(tags)
-}
-
-func (m *Model) moveSidebarSelectionForward(tags []sidebarSectionRow) bool {
-	if strings.TrimSpace(m.activeTagID) != "" {
-		index := sidebarActiveTagIndex(*m, tags)
-		if index >= 0 && index < len(tags)-1 {
-			m.activeTagID = tags[index+1].value
-			return true
-		}
-		return false
-	}
-	if m.sidebarCursor < len(m.sidebarItems)-1 {
-		m.sidebarCursor++
-		return true
-	}
-	if len(tags) > 0 {
-		m.activeTagID = tags[0].value
-		return true
-	}
-	return false
-}
-
-func (m *Model) moveSidebarSelectionBackward(tags []sidebarSectionRow) bool {
-	if strings.TrimSpace(m.activeTagID) != "" {
-		index := sidebarActiveTagIndex(*m, tags)
-		if index > 0 {
-			m.activeTagID = tags[index-1].value
-			return true
-		}
-		if index == 0 {
-			m.activeTagID = ""
-			if len(m.sidebarItems) > 0 {
-				m.sidebarCursor = len(m.sidebarItems) - 1
-			}
-			return true
-		}
-		m.activeTagID = ""
-		return len(m.sidebarItems) > 0
-	}
-	if m.sidebarCursor > 0 {
-		m.sidebarCursor--
-		return true
-	}
-	return false
-}
-
-func (m *Model) sidebarJumpToTop() (Model, tea.Cmd) {
-	if len(m.sidebarItems) == 0 {
-		return *m, nil
-	}
-	m.activeTagID = ""
-	m.sidebarCursor = 0
-	return *m, m.fetchMessages()
-}
-
-func (m *Model) sidebarJumpToBottom() (Model, tea.Cmd) {
-	tags := sidebarTags(*m)
-	if len(tags) > 0 {
-		m.activeTagID = tags[len(tags)-1].value
-		return *m, m.fetchMessages()
-	}
-	if len(m.sidebarItems) == 0 {
-		return *m, nil
-	}
-	m.activeTagID = ""
-	m.sidebarCursor = len(m.sidebarItems) - 1
-	return *m, m.fetchMessages()
-}
-
-func sidebarActiveTagIndex(m Model, tags []sidebarSectionRow) int {
-	active := strings.TrimSpace(m.activeTagID)
-	for index, row := range tags {
-		if strings.EqualFold(strings.TrimSpace(row.value), active) {
-			return index
-		}
-	}
-	return -1
 }
 
 func (m *Model) handleComposeMotion(msg tea.KeyMsg) bool {
@@ -1269,7 +1186,7 @@ func (m *Model) handleComposeMotion(msg tea.KeyMsg) bool {
 		if count := m.consumeExplicitCount(); count > 0 {
 			m.jumpToComposeField(count - 1)
 		} else {
-			m.jumpToComposeField(3)
+			m.jumpToComposeField(len(composeFocusOrder) - 1)
 		}
 		return true
 	case isSingleRune(msg, '0'):
@@ -1278,7 +1195,7 @@ func (m *Model) handleComposeMotion(msg tea.KeyMsg) bool {
 		return true
 	case isSingleRune(msg, '$'):
 		m.pendingMotion = ""
-		m.jumpToComposeField(3)
+		m.jumpToComposeField(len(composeFocusOrder) - 1)
 		return true
 	default:
 		return false
@@ -1287,7 +1204,7 @@ func (m *Model) handleComposeMotion(msg tea.KeyMsg) bool {
 
 // gotoMailboxTargets maps the second key of a g-prefixed goto chord to a
 // mailbox command (vim-style: gi=inbox, gs=sent, gd=drafts, ga=archive,
-// gt=trash, g!=spam, go=outbox, gz=snoozed). Note: in the sidebar a tag hotkey can shadow the chord.
+// gt=trash, g!=spam, go=outbox, gz=snoozed).
 var gotoMailboxTargets = map[rune]string{
 	'i': "inbox",
 	's': "sent",
@@ -1344,7 +1261,8 @@ func (m *Model) handleBrowseMotion(msg tea.KeyMsg) (bool, tea.Cmd) {
 					return true, m.jumpToIndexedPosition(count - 1)
 				}
 			}
-			return true, m.jumpToTop()
+			m.jumpToTop()
+			return true, nil
 		}
 		m.pendingMotion = "g"
 		return true, nil
@@ -1354,18 +1272,22 @@ func (m *Model) handleBrowseMotion(msg tea.KeyMsg) (bool, tea.Cmd) {
 				return true, m.jumpToIndexedPosition(count - 1)
 			}
 		}
-		return true, m.jumpToTop()
+		m.jumpToTop()
+		return true, nil
 	case keyMatches(msg, m.keys.Bottom) || isSingleRune(msg, 'G'):
 		if m.state == stateList || m.state == stateContent {
 			if count := m.consumeExplicitCount(); count > 0 {
 				return true, m.jumpToIndexedPosition(count - 1)
 			}
 		}
-		return true, m.jumpToBottom()
+		m.jumpToBottom()
+		return true, nil
 	case isSingleRune(msg, '0'):
-		return true, m.jumpToTop()
+		m.jumpToTop()
+		return true, nil
 	case isSingleRune(msg, '$'):
-		return true, m.jumpToBottom()
+		m.jumpToBottom()
+		return true, nil
 	default:
 		return false, nil
 	}
@@ -1389,87 +1311,112 @@ func (m *Model) repeatSearch(step int) tea.Cmd {
 	if len(m.messages) > 1 {
 		m.listCursor = (m.listCursor + step + len(m.messages)) % len(m.messages)
 	}
-	m.markSelectedMessageRead(context.Background())
-	m.syncContentViewport(true)
+	m.onListCursorMoved()
 	m.setStatus(m.searchStatusMessage())
 	return m.maybeFetchMoreMessages()
 }
 
+// jumpToListViewport moves the cursor to the top, middle or bottom message
+// of the list window as drawn (H/M/L). Rows inside the scroll-off margin are
+// skipped while the window can still scroll that way, so the jump never
+// scrolls the list.
 func (m *Model) jumpToListViewport(target listViewportJump) (bool, tea.Cmd) {
 	if m.state != stateList || len(m.messages) == 0 {
 		return false, nil
 	}
-	listHeight := m.height
-	if listHeight <= 0 {
-		listHeight = 20
+	n := 20
+	if m.height > 0 {
+		n = listMessageRows(*m, browseLayout(*m).listRows)
 	}
-	start, end := listWindowRange(*m, listHeight)
-	if end <= start {
+	visible := visibleListMessages(*m, n)
+	if len(visible) == 0 {
 		return true, nil
 	}
-	jumpIndex := start
+	jumpIndex := visible[0]
 	switch target {
 	case listViewportTop:
-		jumpIndex = start
 	case listViewportMiddle:
-		jumpIndex = start + (end-start-1)/2
+		jumpIndex = visible[(len(visible)-1)/2]
 	case listViewportBottom:
-		jumpIndex = end - 1
+		jumpIndex = visible[len(visible)-1]
 	}
 	m.listCursor = jumpIndex
-	m.markSelectedMessageRead(context.Background())
-	m.syncContentViewport(true)
+	m.onListCursorMoved()
 	return true, nil
 }
 
-func (m *Model) jumpToTop() tea.Cmd {
-	switch m.state {
-	case stateSidebar:
-		_, cmd := m.sidebarJumpToTop()
-		return cmd
-	case stateList:
-		if len(m.messages) == 0 {
-			return nil
+// visibleListMessages are the message indices of an n-row list window, past
+// the scroll-off margin on a side where the window can still scroll.
+func visibleListMessages(m Model, n int) []int {
+	rows := buildListRows(m)
+	start := listWindowStart(m.listOffset, listCursorRow(rows, m.listCursor), len(rows), n)
+	end := min(start+n, len(rows))
+	collect := func(lo, hi int) []int {
+		var out []int
+		for index := max(lo, 0); index < hi && index < len(rows); index++ {
+			if rows[index].kind == listRowMessage {
+				out = append(out, rows[index].msgIndex)
+			}
 		}
-		m.listCursor = 0
-		m.markSelectedMessageRead(context.Background())
-		m.syncContentViewport(true)
-		return nil
-	case stateContent:
-		m.contentViewport.GotoTop()
-		return nil
-	case stateCompose:
-		m.jumpToComposeField(0)
-		return nil
-	case stateSetup:
-		return nil
+		return out
 	}
-	return nil
+	lo, hi := start, end
+	off := min(listScrollOff, max(n-1, 0)/2)
+	if start > 0 {
+		lo += off
+	}
+	if end < len(rows) {
+		hi -= off
+	}
+	if visible := collect(lo, hi); len(visible) > 0 {
+		return visible
+	}
+	return collect(start, end)
 }
 
-func (m *Model) jumpToBottom() tea.Cmd {
+// onListCursorMoved runs after every cursor move over the list. Moving in B
+// no longer marks a message read (D18): opening it (enter, D, R) or m does.
+// While the reader shows the selection (n/N in R), the move opens it, so it
+// is marked; while D is open, syncContentViewport's landPreview marks the
+// message D now shows. Dropping the state check restores marking on every
+// move.
+func (m *Model) onListCursorMoved() {
+	if m.state == stateContent {
+		m.markSelectedMessageRead(context.Background())
+	}
+	m.syncContentViewport(true)
+}
+
+func (m *Model) jumpToTop() {
 	switch m.state {
-	case stateSidebar:
-		_, cmd := m.sidebarJumpToBottom()
-		return cmd
 	case stateList:
 		if len(m.messages) == 0 {
-			return nil
+			return
+		}
+		m.listCursor = 0
+		m.onListCursorMoved()
+	case stateContent:
+		m.contentViewport.GotoTop()
+	case stateCompose:
+		m.jumpToComposeField(0)
+	case stateSetup:
+	}
+}
+
+func (m *Model) jumpToBottom() {
+	switch m.state {
+	case stateList:
+		if len(m.messages) == 0 {
+			return
 		}
 		m.listCursor = len(m.messages) - 1
-		m.markSelectedMessageRead(context.Background())
-		m.syncContentViewport(true)
-		return nil
+		m.onListCursorMoved()
 	case stateContent:
 		m.contentViewport.GotoBottom()
-		return nil
 	case stateCompose:
 		m.jumpToComposeField(3)
-		return nil
 	case stateSetup:
-		return nil
 	}
-	return nil
 }
 
 func (m *Model) jumpToIndexedPosition(index int) tea.Cmd {
@@ -1482,8 +1429,7 @@ func (m *Model) jumpToIndexedPosition(index int) tea.Cmd {
 			return nil
 		}
 		m.listCursor = min(len(m.messages)-1, index)
-		m.markSelectedMessageRead(context.Background())
-		m.syncContentViewport(true)
+		m.onListCursorMoved()
 		return m.maybeFetchMoreMessages()
 	case stateContent:
 		lineCount := max(contentLineCount(m.wrappedBody), 1)
@@ -1492,14 +1438,14 @@ func (m *Model) jumpToIndexedPosition(index int) tea.Cmd {
 	case stateCompose:
 		m.jumpToComposeField(index)
 		return nil
-	case stateSidebar, stateSetup:
+	case stateSetup:
 		return nil
 	}
 	return nil
 }
 
 func (m Model) selectedMessage() (models.Message, bool) {
-	if m.state < stateList || len(m.messages) == 0 || m.listCursor >= len(m.messages) {
+	if !m.browsingMessages() || len(m.messages) == 0 || m.listCursor < 0 || m.listCursor >= len(m.messages) {
 		return models.Message{}, false
 	}
 	msg := m.messages[m.listCursor]
@@ -1545,7 +1491,7 @@ func (m Model) isTrashSelection() bool {
 	if len(m.messages) == 0 || m.listCursor < 0 || m.listCursor >= len(m.messages) {
 		return false
 	}
-	if strings.EqualFold(strings.TrimSpace(currentMailboxTitle(m)), "Trash") {
+	if strings.TrimSpace(m.activeTagID) == "" && m.currentFolder() == "Trash" {
 		return true
 	}
 	selected := m.messages[m.listCursor]
@@ -1553,7 +1499,7 @@ func (m Model) isTrashSelection() bool {
 }
 
 func (m Model) selectedDraft() (*models.Message, bool) {
-	if m.state < stateList || len(m.messages) == 0 || m.listCursor >= len(m.messages) {
+	if !m.browsingMessages() || len(m.messages) == 0 || m.listCursor < 0 || m.listCursor >= len(m.messages) {
 		return nil, false
 	}
 	selected := m.messages[m.listCursor]
@@ -1573,6 +1519,8 @@ func (m Model) selectedDraft() (*models.Message, bool) {
 		ThreadID:  selected.ThreadID,
 		IsRead:    selected.IsRead,
 		IsDraft:   selected.IsDraft,
+		// W's ruler says when a stored draft was saved (D36).
+		Date: selected.Date,
 	}
 	if strings.TrimSpace(clone.From) == "" {
 		clone.From = m.senderForAccount(clone.AccountID)
@@ -1613,7 +1561,8 @@ func (m *Model) searchBySelected(kind searchByKind) tea.Cmd {
 	}
 
 	m.exitVisualMode()
-	m.state = stateList
+	m.closePreview()
+	m.leaveReader()
 	m.searchActive = false
 	m.searchDebouncing = false
 	m.searchQuery = term
@@ -1621,7 +1570,7 @@ func (m *Model) searchBySelected(kind searchByKind) tea.Cmd {
 	m.searchToken++
 	m.announceSearchKind = kind
 	m.announceSearchTerm = term
-	m.prepareFreshMessageFetch()
+	m.beginNewView()
 	m.messages = nil
 	m.allMessages = nil
 	m.listCursor = 0
@@ -1689,10 +1638,11 @@ func (m *Model) switchMailbox(command string) (bool, tea.Cmd) {
 		return false, nil
 	}
 	m.exitVisualMode()
+	m.closePreview()
 	m.resetComposeState()
-	m.state = stateList
+	m.leaveReader()
 	m.setStatus("Switched to " + titleCaseASCII(command))
-	m.prepareFreshMessageFetch()
+	m.beginNewView()
 	return true, m.fetchMessages()
 }
 
@@ -1725,12 +1675,61 @@ func (m *Model) sendActiveDraftNow() bool {
 	return true
 }
 
-// closeComposeToList leaves the composer and reloads the message list.
-func (m *Model) closeComposeToList(status string) tea.Cmd {
-	m.state = stateList
+// closeComposeToOrigin leaves the composer for where it was opened (D42):
+// R when it was opened from R on the message still selected, the list
+// otherwise. The list is reloaded keeping the cursor on that message.
+func (m *Model) closeComposeToOrigin(kind statusKind, status string) tea.Cmd {
+	origin, originID := m.composeReturn, m.composeReturnID
 	m.resetComposeState()
-	m.setStatus(status)
+	m.composeReturn, m.composeReturnID = stateList, ""
+	if origin == stateContent && originID != "" && m.currentMessageID() == originID {
+		m.state = stateContent
+		m.syncContentViewport(false)
+	} else {
+		m.leaveReader()
+	}
+	m.setStatusKind(kind, status)
+	if originID != "" {
+		return m.fetchMessagesForID(originID)
+	}
 	return m.fetchMessages()
+}
+
+// leaveReader is every way back to the list from R or the composer (esc,
+// h/←, a mailbox or folder switch, a search, compose closing). The
+// conversation view is R's own: it is reset here (D32), so D and the list
+// never lay out a whole thread, and a cursor move in B runs no thread query.
+func (m *Model) leaveReader() {
+	m.state = stateList
+	if m.threadView {
+		m.threadView = false
+		m.syncContentViewport(true)
+	}
+	// The thread toggle's word no longer holds once R is left (D32 resets it).
+	if !m.statusError && (m.statusMessage == statusThreadOn || m.statusMessage == statusThreadOff) {
+		m.clearStatus()
+	}
+}
+
+// The status the thread toggle (t) leaves.
+const (
+	statusThreadOn  = "Showing the whole conversation"
+	statusThreadOff = "Showing this message"
+)
+
+// landReader keeps R on the selection after something took the message away
+// or replaced the list under it: an action that advances (a, d, !, z) or a
+// reload that comes back empty (a search typed in R with no hits). R marks the message it now shows read (D18),
+// and returns to the list once nothing is left to show (spec-rw §1.9).
+func (m *Model) landReader() {
+	if m.state != stateContent {
+		return
+	}
+	if len(m.messages) == 0 {
+		m.leaveReader()
+		return
+	}
+	m.markSelectedMessageRead(context.Background())
 }
 
 func (m *Model) markSelectedMessageRead(ctx context.Context) {
@@ -1748,6 +1747,11 @@ func (m *Model) markMessageReadAt(ctx context.Context, index int) {
 	updated, err := m.service.MarkAsRead(ctx, selected.ID)
 	if err != nil {
 		return
+	}
+	// The ruler's unread count follows at once; the next store count
+	// replaces it with the true total.
+	if m.mailboxCounts.valid && m.mailboxCounts.unread > 0 {
+		m.mailboxCounts.unread--
 	}
 	if updated != nil {
 		m.messages[index] = updated
@@ -1768,53 +1772,10 @@ func trimRecipients(values []string) []string {
 	return result
 }
 
-func (m *Model) nextFocus() {
-	if m.state < stateContent {
-		m.state++
-	}
-}
-
-// cycleFocusPane rotates focus sidebar → list → reader → sidebar (ctrl+h),
-// replaying the same side effects as the arrow-key transitions.
-func (m *Model) cycleFocusPane() (Model, tea.Cmd) {
-	switch m.state {
-	case stateSidebar:
-		m.state = stateList
-		m.prepareFreshMessageFetch()
-		return *m, m.fetchMessages()
-	case stateList:
-		m.state = stateContent
-		m.markSelectedMessageRead(context.Background())
-		m.syncContentViewport(true)
-		return *m, nil
-	case stateContent, stateCompose, stateSetup:
-		m.state = stateSidebar
-		return *m, nil
-	default:
-		m.state = stateSidebar
-		return *m, nil
-	}
-}
-
-func (m *Model) prevFocus() {
-	if m.state > stateSidebar {
-		m.state--
-	}
-}
-
-func (m *Model) setStatus(message string) {
-	m.statusMessage = message
-	m.statusError = false
-}
-
-func (m *Model) setError(message string) {
-	m.statusMessage = message
-	m.statusError = true
-}
-
-func (m *Model) clearStatus() {
-	m.statusMessage = ""
-	m.statusError = false
+// browsingMessages reports whether a message can be selected: the list, the
+// reader and compose (which acts on the message it was opened from).
+func (m Model) browsingMessages() bool {
+	return m.state == stateList || m.state == stateContent || m.state == stateCompose
 }
 
 //nolint:nestif // draft persistence has two explicit branches: create and update.
@@ -1864,6 +1825,7 @@ func (m *Model) persistActiveDraft(ctx context.Context) (*models.Message, error)
 		}
 		m.activeDraft = created
 		m.composeBaseline = cloneMessage(created)
+		m.composeSavedAt = m.clock()
 		return created, nil
 	}
 
@@ -1904,6 +1866,7 @@ func (m *Model) persistActiveDraft(ctx context.Context) (*models.Message, error)
 	}
 	m.activeDraft = updated
 	m.composeBaseline = cloneMessage(updated)
+	m.composeSavedAt = m.clock()
 	return updated, nil
 }
 
@@ -1929,39 +1892,43 @@ func (m *Model) syncContentViewport(reset bool) {
 	if m.preview != nil && m.preview.messageID != m.currentMessageID() {
 		m.preview = nil
 	}
+	// D follows the selection: it closes with an empty list and marks a
+	// message it shows for the first time read.
+	m.landPreview()
+	// R draws the thread and the files of its message: load them once per
+	// message (and again when R opens or re-lays out, so they are fresh).
+	if msg, ok := m.selectedMessagePtr(); ok && m.state == stateContent {
+		if reset {
+			m.extrasFor = ""
+		}
+		m.loadMessageExtras(msg)
+	}
 	// Parse the body once here, on the selection/content change, and cache it.
 	// View() runs on every keystroke and spinner tick, so it must never re-parse
 	// the message body itself.
-	m.renderedDoc = m.computeMessageDocument()
+	var body *maildoc.Document
+	m.renderedDoc, body = m.computeMessageDocuments()
 	m.renderedBodyID = m.currentMessageID()
+	// B's focus box and list window follow the same selection and size.
+	m.syncFocusBox(body, reset)
+	m.syncListWindow()
+	m.syncPreview(body, reset)
 	if m.renderedDoc == nil {
 		m.contentMessageID = ""
 		m.wrappedBody = ""
 		m.wrappedBodyWidth = 0
 		m.wrappedBodyExpand = m.expandURLs
 		m.readerLinks = nil
+		m.readerNotes, m.readerNotesID = nil, ""
 		m.contentViewport.SetContent("")
 		m.contentViewport.YOffset = 0
 		return
 	}
 
-	_, _, contentWidth := paneWidths(*m, m.width)
-	_, bodyWidth, bodyHeight := contentViewportLayout(*m, contentWidth, max(0, m.height))
-	if bodyWidth < 1 {
-		bodyWidth = contentWidth - 4
-	}
-	if bodyHeight < 1 {
-		bodyHeight = 1
-	}
-
 	// Lay the body out once here, then cache it, so the reader never runs a line
 	// off-screen, wrapped links still open in full, and View() never re-renders
 	// a large body per frame.
-	view := renderReaderDocument(m.renderedDoc, bodyWidth, m.expandURLs)
-	m.wrappedBody = view.text
-	m.readerLinks = view.links
-	m.wrappedBodyWidth = bodyWidth
-	m.wrappedBodyExpand = m.expandURLs
+	bodyWidth, bodyHeight := m.layOutReaderBody()
 
 	m.contentViewport.Width = bodyWidth
 	m.contentViewport.Height = bodyHeight
@@ -1972,6 +1939,43 @@ func (m *Model) syncContentViewport(reset bool) {
 		m.contentViewport.GotoTop()
 	}
 	m.contentMessageID = currentID
+}
+
+// layOutReaderBody lays renderedDoc out into wrappedBody and readerLinks and
+// returns the size it was laid out for. In R the text is laid out first at
+// the full column, which says whether there are numbered links; when they
+// (or files) bring the side column, it is laid out again at the narrower
+// wrap width readerBodyWidth gives. Without the side column LINKS and FILES
+// follow the text.
+func (m *Model) layOutReaderBody() (int, int) {
+	id := m.currentMessageID()
+	if m.state != stateContent {
+		m.readerNotes, m.readerNotesID = nil, ""
+		width, height := readerBodyWidth(*m)
+		view := renderReaderDocument(m.renderedDoc, width, m.expandURLs, readerOpts{})
+		m.wrappedBody, m.readerLinks = view.text, view.links
+		m.wrappedBodyWidth, m.wrappedBodyExpand = width, m.expandURLs
+		return width, height
+	}
+	opts := m.readerRenderOpts()
+	full := max(min(readerTextMax, m.width-4), 1)
+	view := renderReaderDocument(m.renderedDoc, full, m.expandURLs, opts)
+	m.readerNotes, m.readerNotesID = view.notes, id
+	g := readerGeom(*m)
+	width, height := readerBodyWidth(*m)
+	if width != full {
+		view = renderReaderDocument(m.renderedDoc, width, m.expandURLs, opts)
+		m.readerNotes = view.notes
+	}
+	content := view.body
+	if msg, ok := m.selectedMessagePtr(); ok && !g.sideShown {
+		if under := readerSectionsUnder(*m, msg, g.textW); len(under) > 0 {
+			content += "\n" + strings.Join(under, "\n")
+		}
+	}
+	m.wrappedBody, m.readerLinks = content, view.links
+	m.wrappedBodyWidth, m.wrappedBodyExpand = width, m.expandURLs
+	return width, height
 }
 
 // currentMessageDocument returns the parsed body of the selected message. It
@@ -1989,50 +1993,47 @@ func (m Model) currentMessageDocument() *maildoc.Document {
 	return &maildoc.Document{}
 }
 
-// computeMessageDocument parses the selected message's body and appends its
-// attachment list; it returns nil when nothing is selected.
+// computeMessageDocument parses the selected message's body (the whole
+// conversation while t is on); it returns nil when nothing is selected.
 func (m Model) computeMessageDocument() *maildoc.Document {
+	doc, _ := m.computeMessageDocuments()
+	return doc
+}
+
+// computeMessageDocuments is the reader's document for the selected message
+// (the conversation with t on, a decrypted body or an open text attachment)
+// and the message's own text, which the focus box excerpts. Both are nil when
+// nothing is selected.
+func (m Model) computeMessageDocuments() (*maildoc.Document, *maildoc.Document) {
 	if len(m.messages) == 0 || m.listCursor < 0 || m.listCursor >= len(m.messages) {
-		return nil
+		return nil, nil
 	}
 	msg := m.messages[m.listCursor]
 	if msg == nil {
-		return nil
+		return nil, nil
 	}
 
 	if m.preview != nil && m.preview.messageID == msg.ID {
-		return m.preview.doc
+		// The focus box shows the message's own text: the decrypted body
+		// without its notice, and never an attachment the reader has open.
+		if m.preview.body != nil {
+			return m.preview.doc, m.preview.body
+		}
+		return m.preview.doc, m.getFilteredDocument(msg)
 	}
 	if m.threadView {
-		if thread := m.threadMessages(msg); len(thread) > 1 {
-			return m.threadDocument(thread, msg.ID)
+		thread := m.extrasThread
+		if msg.ID != m.extrasFor {
+			thread = m.threadMessages(msg)
+		}
+		if len(thread) > 1 {
+			return m.threadDocument(thread, msg.ID), m.getFilteredDocument(msg)
 		}
 	}
-	doc := m.getFilteredDocument(msg)
-	if count := m.threadSize(msg); count > 1 {
-		doc.Blocks = append([]maildoc.Block{threadNotice(count)}, doc.Blocks...)
-	}
-
-	var items [][]maildoc.Block
-	for _, att := range msg.Attachments {
-		if att == nil || att.Inline {
-			continue // images embedded in the body are shown there, not listed
-		}
-		sizeKB := max(att.Size/1024, 1)
-		text := fmt.Sprintf("□ %s (%d KB)", att.Filename, sizeKB)
-		items = append(items, []maildoc.Block{{
-			Kind:    maildoc.BlockParagraph,
-			Inlines: []maildoc.Inline{{Kind: maildoc.InlineText, Text: text}},
-		}})
-	}
-	if len(items) > 0 {
-		doc.Blocks = append(doc.Blocks,
-			maildoc.Block{Kind: maildoc.BlockRule},
-			maildoc.Block{Kind: maildoc.BlockParagraph, Inlines: []maildoc.Inline{{Kind: maildoc.InlineText, Text: "Attachments:"}}},
-			maildoc.Block{Kind: maildoc.BlockList, Items: items, Start: 1},
-		)
-	}
-	return doc
+	// R shows the thread (THREAD) and the files (FILES) apart from the text,
+	// so the document is the message's own text.
+	body := m.getFilteredDocument(msg)
+	return body, body
 }
 
 func (m Model) currentMessageID() string {
@@ -2129,7 +2130,7 @@ func (m *Model) openSearchPrompt() {
 	m.pendingCount = ""
 	m.searchInput.Prompt = "/ "
 	m.searchInput.Placeholder = "subject, sender, body"
-	m.applySearchInputStyles(false)
+	m.applySearchInputStyles()
 	m.searchInput.SetValue(m.searchQuery)
 	m.searchInput.CursorEnd()
 	m.searchInput.Focus()
@@ -2142,7 +2143,7 @@ func (m *Model) openCommandPrompt() {
 	m.pendingCount = ""
 	m.searchInput.Prompt = ": "
 	m.searchInput.Placeholder = m.commandPromptPlaceholder()
-	m.applySearchInputStyles(true)
+	m.applySearchInputStyles()
 	m.commandDraft = ""
 	m.commandHistoryIx = -1
 	m.searchInput.SetValue("")
@@ -2157,7 +2158,7 @@ func (m *Model) closeCommandPrompt() {
 	m.searchInput.Blur()
 	m.searchInput.Prompt = "/ "
 	m.searchInput.Placeholder = "subject, sender, body"
-	m.applySearchInputStyles(false)
+	m.applySearchInputStyles()
 	m.searchInput.SetValue("")
 }
 
@@ -2191,12 +2192,13 @@ func (m *Model) clearSearch() tea.Cmd {
 	m.announceSearchKind = searchByNone
 	m.announceSearchTerm = ""
 	m.exitVisualMode()
+	m.closePreview()
 	m.searchInput.Prompt = "/ "
 	m.searchInput.Placeholder = "subject, sender, body"
-	m.applySearchInputStyles(false)
+	m.applySearchInputStyles()
 	m.searchInput.SetValue("")
 	m.searchInput.Blur()
-	m.prepareFreshMessageFetch()
+	m.beginNewView()
 	m.messages = nil
 	m.allMessages = nil
 	m.listCursor = 0
@@ -2221,12 +2223,12 @@ func (m Model) executeCommandPrompt() (tea.Model, tea.Cmd) {
 	case "q", "quit":
 		if m.state == stateCompose {
 			// Unsaved changes are already rejected by the guard above.
-			return m, m.closeComposeToList("Compose cancelled")
+			return m, m.closeComposeToOrigin(statusKindInfo, "Compose cancelled")
 		}
 		return m, m.quitCmd()
 	case "q!":
 		if m.state == stateCompose {
-			return m, m.closeComposeToList("Draft discarded")
+			return m, m.closeComposeToOrigin(statusKindInfo, "Draft discarded")
 		}
 		return m, m.quitCmd()
 	case "w":
@@ -2235,7 +2237,7 @@ func (m Model) executeCommandPrompt() (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.saveActiveDraftNow() {
-			m.setStatus("Draft saved")
+			m.setOK("Draft saved")
 		}
 		return m, nil
 	case "wq", "x":
@@ -2244,7 +2246,7 @@ func (m Model) executeCommandPrompt() (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.saveActiveDraftNow() {
-			return m, m.closeComposeToList("Draft saved")
+			return m, m.closeComposeToOrigin(statusKindOK, "Draft saved")
 		}
 		return m, nil
 	case "send":
@@ -2277,8 +2279,8 @@ func (m Model) executeCommandPrompt() (tea.Model, tea.Cmd) {
 		return m.answerInvitationCommand(command), nil
 	case "c", "compose":
 		m.resetComposeState()
-		m.enterComposeState(&models.Message{AccountID: m.defaultAcctID, From: m.defaultFrom, Subject: "", To: []string{}, Body: ""}, 0)
-		m.setComposeContext("Composer", "Write now, save when ready.")
+		m.enterComposeState(&models.Message{AccountID: m.defaultAcctID, From: m.defaultFrom, Subject: "", To: []string{}, Body: ""}, focusAccount)
+		m.setComposeTitle("Composer")
 		m.composeEditing = false
 		m.clearStatus()
 		return m, nil
@@ -2289,7 +2291,7 @@ func (m Model) executeCommandPrompt() (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.prepareAIGeneration("AI draft")
-		m.setStatus("Generating AI draft...")
+		m.setStatus("Generating AI draft…")
 		return m, m.withAILoadingIndicator(m.generateComposeAIDraft(options))
 	case "reply-ai":
 		options, err := parseAICommandOptions(argument)
@@ -2297,18 +2299,14 @@ func (m Model) executeCommandPrompt() (tea.Model, tea.Cmd) {
 			m.setError(err.Error())
 			return m, nil
 		}
-		m.prepareAIGeneration("AI reply")
-		m.setStatus("Generating AI reply...")
-		return m, m.withAILoadingIndicator(m.generateReplyAIDraft(options, false))
+		return m.replyAICommand(options, false)
 	case "reply-all-ai":
 		options, err := parseAICommandOptions(argument)
 		if err != nil {
 			m.setError(err.Error())
 			return m, nil
 		}
-		m.prepareAIGeneration("AI reply-all")
-		m.setStatus("Generating AI reply-all...")
-		return m, m.withAILoadingIndicator(m.generateReplyAIDraft(options, true))
+		return m.replyAICommand(options, true)
 	case "sync", "refresh":
 		return m, m.refreshMailboxCmd()
 	case "setup", "add-account":
@@ -2455,8 +2453,11 @@ func (m Model) currentMailboxAllowsMessage(msg *models.Message) bool {
 
 	// Mailbox membership comes from the domain, so a message the list drops
 	// after an action is exactly the one the mailbox query would not return.
-	// A row that names no mailbox (a tag) keeps every message it was given.
-	box, ok := models.ParseMailbox(currentMailboxTitle(m))
+	// A tag scope spans every folder, so it keeps every message it was given.
+	if strings.TrimSpace(m.activeTagID) != "" {
+		return true
+	}
+	box, ok := models.ParseMailbox(m.currentFolder())
 	if !ok {
 		return true
 	}
@@ -2505,9 +2506,15 @@ func (m *Model) applyRepeatableAction(action repeatableAction, count int) tea.Cm
 		return nil
 	}
 
+	// R shows the next message (read, D18), or returns to the list when the
+	// list is now empty (spec-rw §1.9).
+	m.landReader()
+	// The cursor now sits on another message: B's focus box and the list
+	// window follow it at once, not only when the reload lands.
+	m.syncContentViewport(true)
 	m.lastAction = action
+	m.setOK(repeatableActionStatus(action, len(snapshots)))
 	m.armUndoBatch(snapshots, string(action))
-	m.setStatus(repeatableActionStatus(action, len(snapshots)))
 	m.prepareFreshMessageFetch()
 	var fetch tea.Cmd
 	if selectedID := m.currentMessageID(); selectedID != "" {
@@ -2627,6 +2634,9 @@ func (m *Model) armUndoBatch(snapshots []*models.Message, action string) {
 	}
 	m.undoToken++
 	token := m.undoToken
+	// The status set just before arming is the one this window may clear
+	// when it expires.
+	m.statusUndoToken = token
 	m.pendingUndo = &undoState{
 		message:   clones[0],
 		messages:  clones,
@@ -2648,6 +2658,31 @@ func (m Model) undoCountdownCmd() tea.Cmd {
 	return tea.Tick(remaining, func(time.Time) tea.Msg {
 		return undoExpiredMsg{token: token}
 	})
+}
+
+// applyFreshPage shows a first page that replaces the list. A reload that
+// names no target (a background refresh, the outbox flushing, a snooze
+// waking), or names the message D shows (a sync or an approved agent action
+// reloading around it), keeps D on that message, and D closes when that
+// message is gone: D never lands on another message, or marks it read, on
+// its own (D18).
+func (m *Model) applyFreshPage(msg messagesLoadedMsg) {
+	shownID := m.currentMessageID()
+	untargeted := msg.targetID == "" && msg.targetCursor < 0
+	keepShown := m.previewOpen && shownID != "" && (untargeted || msg.targetID == shownID)
+	m.messages = append([]*models.Message{}, m.allMessages...)
+	if m.state == stateContent && len(m.messages) == 0 {
+		// Nothing left for R to show: B's empty state says why (spec-rw §1.9).
+		m.leaveReader()
+	}
+	if !keepShown {
+		m.applyLoadedCursor(msg.targetCursor, msg.targetID)
+		return
+	}
+	m.applyLoadedCursor(-1, shownID)
+	if m.currentMessageID() != shownID {
+		m.closePreview()
+	}
 }
 
 func (m *Model) applyLoadedCursor(targetCursor int, targetID string) {
@@ -2698,11 +2733,23 @@ func cloneMessage(message *models.Message) *models.Message {
 		ThreadID:  message.ThreadID,
 		Size:      message.Size,
 		Meta:      message.Meta.Clone(),
+		// Read-only metadata for the row; it never goes into Attachments
+		// (D6). Attachments stays nil, which the sqlite Save reads as "keep
+		// the stored blobs"; the file backend's Save writes the message as
+		// given, so saving a clone there drops them (a known gap, older than
+		// this field).
+		AttachmentSummary: slices.Clone(message.AttachmentSummary),
 	}
 }
 
+// searchStatusMessage is the status after a search is applied. The ruler
+// already says `N of M messages`, so the status counts the matches only.
 func (m Model) searchStatusMessage() string {
-	return fmt.Sprintf("Search: %d of %d messages • n/N next/prev", len(m.messages), len(m.allMessages))
+	noun := "matches"
+	if len(m.messages) == 1 {
+		noun = "match"
+	}
+	return fmt.Sprintf("%d %s %s n/N next/prev", len(m.messages), noun, glyphDot)
 }
 
 func messageMatchesSearch(msg *models.Message, query string) bool {
@@ -2802,4 +2849,179 @@ func writeAttachmentNoClobber(dir, name string, data []byte) error {
 		return closeErr
 	}
 	return fmt.Errorf("too many filename collisions for attachment %q", name)
+}
+
+// composeKey handles a key in W (spec-rw §3, the table in plan §6.2).
+// handled is false for a key that goes on to the focused field; the model
+// is returned either way, so state it reset is kept.
+func (m Model) composeKey(msg tea.KeyMsg) (Model, tea.Cmd, bool) {
+	if !key.Matches(msg, m.keys.Esc) {
+		m.composeDiscardArmed = false
+	}
+	switch {
+	case !m.composeEditing && isSingleRune(msg, ':'):
+		m.openCommandPrompt()
+		return m, nil, true
+	case m.composeEditing && (m.focusIndex == focusTo || m.focusIndex == focusCc) && msg.Type == tea.KeyTab && m.completeRecipient():
+		return m, nil, true
+	case key.Matches(msg, m.keys.Esc) && m.composeEditing:
+		// D41: leave writing mode first.
+		m.clearPendingCount()
+		m.composeEditing = false
+		m.applyComposeFocus()
+		m.setStatus("Exited writing mode")
+		return m, nil, true
+	case key.Matches(msg, m.keys.Esc) && m.aiBlock == aiGenerating:
+		// D41: then cancel the AI request ...
+		m.clearPendingCount()
+		m.cancelAIRequest()
+		return m, nil, true
+	case key.Matches(msg, m.keys.Esc) && (m.aiBlock == aiDone || m.aiBlock == aiFailed):
+		// ... then hide the AI block ...
+		m.clearPendingCount()
+		m.hideAIBlock()
+		m.clearStatus()
+		return m, nil, true
+	case key.Matches(msg, m.keys.Esc):
+		// ... and only then close, arming the discard first.
+		if m.hasUnsavedComposeChanges() && !m.composeDiscardArmed {
+			m.composeDiscardArmed = true
+			m.setStatus("Unsaved draft: ctrl+o save, ctrl+x send, esc discard")
+			return m, nil, true
+		}
+		return m, m.closeComposeToOrigin(statusKindInfo, "Compose cancelled"), true
+	case !m.composeEditing && keyMatches(msg, m.keys.ReplyAI):
+		// A: the AI block for a reply (D43); a new message or a forward
+		// ignores it, as does a request still running.
+		m.clearPendingCount()
+		m.openAIBlock(false)
+		return m, nil, true
+	case !m.composeEditing && m.captureCountPrefix(msg):
+		return m, nil, true
+	case !m.composeEditing && m.handleComposeMotion(msg):
+		return m, nil, true
+	case !m.composeEditing && isSingleRune(msg, 'o'):
+		m.clearPendingCount()
+		m.openComposeBody(false)
+		return m, nil, true
+	case !m.composeEditing && isSingleRune(msg, 'O'):
+		m.clearPendingCount()
+		m.openComposeBody(true)
+		return m, nil, true
+	case matchesUp(msg, m.keys.Up) && !m.composeEditing:
+		count := m.consumeCount()
+		if m.focusIndex == focusAccount && msg.Type == tea.KeyUp {
+			m.cycleComposeAccount(-count)
+			return m, nil, true
+		}
+		m.moveComposeFocus(-count)
+		return m, nil, true
+	case matchesDown(msg, m.keys.Down) && !m.composeEditing:
+		count := m.consumeCount()
+		if m.focusIndex == focusAccount && msg.Type == tea.KeyDown {
+			m.cycleComposeAccount(count)
+			return m, nil, true
+		}
+		m.moveComposeFocus(count)
+		return m, nil, true
+	case matchesLeft(msg, m.keys.Left) && !m.composeEditing && m.focusIndex == focusAccount:
+		m.cycleComposeAccount(-m.consumeCount())
+		return m, nil, true
+	case matchesRight(msg, m.keys.Right) && !m.composeEditing && m.focusIndex == focusAccount:
+		m.cycleComposeAccount(m.consumeCount())
+		return m, nil, true
+	case key.Matches(msg, m.keys.Enter) && !m.composeEditing && m.focusIndex == focusAccount:
+		m.clearPendingCount()
+		m.moveComposeFocus(1)
+		m.composeEditing = true
+		m.applyComposeFocus()
+		return m, nil, true
+	case (key.Matches(msg, m.keys.Edit) || key.Matches(msg, m.keys.Enter)) && !m.composeEditing && m.focusIndex != focusAccount:
+		m.clearPendingCount()
+		m.composeEditing = true
+		m.applyComposeFocus()
+		m.clearStatus()
+		return m, nil, true
+	case key.Matches(msg, m.keys.Enter) && m.composeEditing && m.focusIndex != focusBody:
+		// Stay in writing mode so the user keeps typing into the next field.
+		m.moveComposeFocus(1)
+		return m, nil, true
+	case key.Matches(msg, m.keys.SaveDraft) && m.activeDraft != nil:
+		m.clearPendingCount()
+		if m.saveActiveDraftNow() {
+			return m, m.closeComposeToOrigin(statusKindOK, "Draft saved"), true
+		}
+		return m, nil, true
+	case key.Matches(msg, m.keys.Send) && m.activeDraft != nil:
+		m.clearPendingCount()
+		if sendCmd, ok := m.sendActiveDraft(); ok {
+			return m, sendCmd, true
+		}
+		return m, nil, true
+	case msg.String() == "tab" && !m.composeEditing:
+		m.clearPendingCount()
+		m.cycleComposeFocus(1)
+		return m, nil, true
+	case msg.String() == "shift+tab" && !m.composeEditing:
+		m.clearPendingCount()
+		m.cycleComposeFocus(-1)
+		return m, nil, true
+	}
+	return m, nil, false
+}
+
+// feedComposeField hands msg to the field being written in and copies the
+// field into the active draft.
+func (m *Model) feedComposeField(msg tea.Msg) tea.Cmd {
+	var cmd tea.Cmd
+	switch m.focusIndex {
+	case focusTo:
+		m.toInput, cmd = m.toInput.Update(msg)
+		m.syncRecipientFields()
+	case focusCc:
+		m.ccInput, cmd = m.ccInput.Update(msg)
+		m.syncRecipientFields()
+	case focusSubject:
+		m.subjectInput, cmd = m.subjectInput.Update(msg)
+		if m.activeDraft != nil {
+			m.activeDraft.Subject = m.subjectInput.Value()
+		}
+	case focusBody:
+		m.bodyInput, cmd = m.bodyInput.Update(msg)
+		if m.activeDraft != nil {
+			m.activeDraft.Body = m.bodyInput.Value()
+		}
+	}
+	return cmd
+}
+
+// replyAICommand is :reply-ai and :reply-all-ai: the reply opens as A opens
+// it, and the request is sent straight away with the command's instruction.
+func (m Model) replyAICommand(options aiCommandOptions, replyAll bool) (tea.Model, tea.Cmd) {
+	label, status, title := "AI reply", "Generating AI reply…", "AI Reply"
+	if replyAll {
+		label, status, title = "AI reply-all", "Generating AI reply-all…", "AI Reply all"
+	}
+	selected, ok := m.selectedMessage()
+	if !ok || m.assistant == nil {
+		// Report the failure the way a failed request does, without asking
+		// the assistant: inside a reply, generateReplyAIText would send a
+		// real request for the open reply, whose answer the hidden block
+		// then drops.
+		reason := "Select a message before generating an AI reply"
+		if m.assistant == nil {
+			reason = "AI drafting is not configured"
+		}
+		m.prepareAIGeneration(label)
+		m.setStatus(status)
+		token := m.aiRequestToken
+		return m, m.withAILoadingIndicator(func() tea.Msg {
+			return aiDraftFailedMsg{token: token, err: errors.New(reason)}
+		})
+	}
+	m.openReply(selected, replyAll, title)
+	m.composeEditing = false
+	m.applyComposeFocus()
+	m.aiTemplate = strings.TrimSpace(options.template)
+	return m, m.startAIBlockGeneration(options.instruction, label, status)
 }

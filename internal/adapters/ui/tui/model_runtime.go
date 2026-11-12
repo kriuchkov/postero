@@ -20,17 +20,15 @@ const (
 	defaultSearchDebounceMS       = 180
 )
 
-var loadingFrames = []string{"-", "\\", "|", "/"}
+// loadingFrames is the busy spinner: braille dots, so a frame never reads
+// as punctuation next to the label (a `-` looked like a dash).
+var loadingFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
-func (m *Model) applySearchInputStyles(commandMode bool) {
-	if commandMode {
-		m.searchInput.PromptStyle = lipgloss.NewStyle().Bold(true).Foreground(m.styles.Palette.Highlight).Background(m.styles.Palette.Primary).Padding(0, 1)
-		m.searchInput.TextStyle = lipgloss.NewStyle().Bold(true).Foreground(m.styles.Palette.Highlight)
-		m.searchInput.PlaceholderStyle = lipgloss.NewStyle().Foreground(m.styles.Palette.SubText)
-		return
-	}
-
-	m.searchInput.PromptStyle = lipgloss.NewStyle().Bold(true).Foreground(m.styles.Palette.Primary)
+func (m *Model) applySearchInputStyles() {
+	// The `/` search line and the `:` command line read alike: a muted
+	// prompt with no background, the input in text and a muted placeholder
+	// (spec-main §2.12).
+	m.searchInput.PromptStyle = lipgloss.NewStyle().Foreground(m.styles.Palette.SubText)
 	m.searchInput.TextStyle = lipgloss.NewStyle().Foreground(m.styles.Palette.Text)
 	m.searchInput.PlaceholderStyle = lipgloss.NewStyle().Foreground(m.styles.Palette.SubText)
 }
@@ -45,13 +43,6 @@ func (m Model) commandPromptCandidates() []string {
 
 func (m Model) commandPromptPlaceholder() string {
 	return strings.Join(m.commandPromptCandidates(), " | ")
-}
-
-func commandPromptHelpCandidates() []string {
-	return []string{
-		"enter run • esc cancel • try compose compose-ai reply-ai reply-all-ai inbox sent drafts archive trash spam refresh help quit",
-		"enter run • esc cancel • compose compose-ai reply-ai inbox archive help quit",
-	}
 }
 
 type repeatableAction string
@@ -119,6 +110,10 @@ type searchDebounceMsg struct {
 type syncCompletedMsg struct {
 	count int
 	err   error
+	// manual marks a sync the user started (ctrl+r, :sync, a new account);
+	// only those report "Synced N messages". Background syncs (Init, IDLE)
+	// stay quiet and leave the idle `✓ synced HH:MM` stamp to say it (D9).
+	manual bool
 }
 
 type demoSeededMsg struct {
@@ -126,8 +121,8 @@ type demoSeededMsg struct {
 	err   error
 }
 
-// mailboxCountsMsg carries store-side totals: per-folder counts for the
-// sidebar plus the current view's total/unread for the header. scopeKey guards
+// mailboxCountsMsg carries store-side totals: per-folder counts plus the
+// current view's total/unread for the ruler. scopeKey guards
 // against a late reply landing after the user moved to another mailbox.
 type mailboxCountsMsg struct {
 	scopeKey   string
@@ -177,15 +172,18 @@ func (m Model) canSyncAccounts() bool {
 }
 
 // syncAccountsCmd pulls new mail from every configured account into the local
-// store; the completion message triggers a normal list reload.
-func (m Model) syncAccountsCmd() tea.Cmd {
+// store; the completion message triggers a normal list reload. It marks the
+// sync as running until syncCompletedMsg arrives.
+func (m *Model) syncAccountsCmd(manual bool) tea.Cmd {
+	m.syncing = true
+	m.syncsInFlight++
 	syncer := m.syncer
 	return func() tea.Msg {
 		if syncer == nil {
-			return syncCompletedMsg{}
+			return syncCompletedMsg{manual: manual}
 		}
 		messages, err := syncer.SyncAll(context.Background())
-		return syncCompletedMsg{count: len(messages), err: err}
+		return syncCompletedMsg{count: len(messages), err: err, manual: manual}
 	}
 }
 
@@ -199,26 +197,52 @@ func (m *Model) refreshMailboxCmd() tea.Cmd {
 	}
 	m.setStatus("Syncing accounts...")
 	m.prepareFreshMessageFetch()
-	return tea.Batch(m.loadingTickCmd(), m.syncAccountsCmd())
+	return tea.Batch(m.loadingTickCmd(), m.syncAccountsCmd(true))
 }
 
 func (m Model) fetchMessages() tea.Cmd {
-	return m.withLoadingIndicator(m.fetchMessagesPage(-1, "", 0, false))
+	return m.withLoadingIndicator(m.fetchMessagesPage(-1, "", 0, m.listFetchPageSize(), false))
 }
 
 func (m Model) fetchMessagesAtCursor(targetCursor int) tea.Cmd {
-	return m.withLoadingIndicator(m.fetchMessagesPage(targetCursor, "", 0, false))
+	return m.withLoadingIndicator(m.fetchMessagesPage(targetCursor, "", 0, m.reloadLimit(), false))
 }
 
+// fetchMessagesForID reloads the view around targetID. When that message is
+// gone (an action took it out of the view), the cursor keeps its place, so
+// it lands on the neighbour rather than the top of the list.
 func (m Model) fetchMessagesForID(targetID string) tea.Cmd {
-	return m.withLoadingIndicator(m.fetchMessagesPage(-1, targetID, 0, false))
+	return m.fetchMessagesRestoring(targetID, 0)
+}
+
+// fetchMessagesRestoring reloads around targetID after restored messages came
+// back into the view (an undo), fetching that many rows more so a message
+// restored at the end of what was loaded is in the list for the cursor.
+func (m Model) fetchMessagesRestoring(targetID string, restored int) tea.Cmd {
+	return m.withLoadingIndicator(m.fetchMessagesPage(m.listCursor, targetID, 0, m.reloadLimit()+restored, false))
+}
+
+// reloadLimit is how much a reload of the same view fetches: every message
+// already loaded (pages pulled in by scrolling included), at least a page,
+// so the cursor's message, deep in the list, is still in it.
+func (m Model) reloadLimit() int {
+	return max(m.listFetchPageSize(), len(m.messages), m.fetchOffset)
 }
 
 func (m Model) fetchNextMessages() tea.Cmd {
 	if m.service == nil || !m.hasMoreMessages {
 		return nil
 	}
-	return m.withLoadingIndicator(m.fetchMessagesPage(m.listCursor, m.currentMessageID(), m.fetchOffset, true))
+	return m.withLoadingIndicator(m.fetchMessagesPage(m.listCursor, m.currentMessageID(), m.fetchOffset, m.listFetchPageSize(), true))
+}
+
+// beginNewView prepares the fetch of a different view (another tab, scope,
+// tag or search): the previous view's store counts no longer apply, so the
+// ruler shows none until the new ones land. Refresh and undo reload the same
+// view and keep their counts.
+func (m *Model) beginNewView() {
+	m.mailboxCounts.valid = false
+	m.prepareFreshMessageFetch()
 }
 
 func (m *Model) prepareFreshMessageFetch() {
@@ -285,6 +309,22 @@ func (m *Model) prepareAIGeneration(label string) {
 	m.aiLoadingFrame = 0
 	m.aiLoadingLabel = strings.TrimSpace(label)
 	m.aiLoadingToken++
+	m.aiRequestToken++
+	m.aiRequestDraft = nil
+	if m.state == stateCompose {
+		m.aiRequestDraft = m.activeDraft
+	}
+}
+
+// aiResultMayOpenCompose reports whether an AI result may take over compose:
+// compose is closed, or it still holds the draft the request was started from
+// (`:compose-ai` inside compose). A draft the user opened while the AI was
+// working is never replaced.
+func (m Model) aiResultMayOpenCompose() bool {
+	if m.state != stateCompose || m.activeDraft == nil {
+		return true
+	}
+	return m.aiRequestDraft != nil && m.activeDraft == m.aiRequestDraft
 }
 
 func (m *Model) finishAIGeneration() {
@@ -350,11 +390,11 @@ func (m Model) searchDebounceCmd() tea.Cmd {
 	})
 }
 
-// fetchMessagesPage keeps sidebar-driven loading in one place so browse state
+// fetchMessagesPage keeps tab-driven loading in one place so browse state
 // and refresh flow share the same selection rules. Every view — mailbox, tag,
 // search, account scope — resolves through scopeCriteria, the same builder the
 // mailbox counters use.
-func (m Model) fetchMessagesPage(targetCursor int, targetID string, offset int, appendPage bool) tea.Cmd {
+func (m Model) fetchMessagesPage(targetCursor int, targetID string, offset, limit int, appendPage bool) tea.Cmd {
 	return func() tea.Msg {
 		if m.service == nil {
 			return nil
@@ -365,7 +405,7 @@ func (m Model) fetchMessagesPage(targetCursor int, targetID string, offset int, 
 		if !ok {
 			return nil
 		}
-		criteria.Limit = m.listFetchPageSize()
+		criteria.Limit = limit
 		criteria.Offset = offset
 
 		msgs, err := m.service.SearchMessages(context.Background(), criteria)
@@ -380,7 +420,7 @@ func (m Model) fetchMessagesPage(targetCursor int, targetID string, offset int, 
 			activeAccountID: accountID,
 			activeTagID:     activeTagID,
 			appendPage:      appendPage,
-			hasMore:         len(msgs) == m.listFetchPageSize(),
+			hasMore:         len(msgs) == limit,
 			nextOffset:      offset + len(msgs),
 			scopeKey:        m.currentMessageScopeKey(),
 		}
@@ -399,18 +439,13 @@ func (m Model) scopeCriteria(accountID, selectedItem, tagID, query string) (mode
 		criteria.Query = query
 		return criteria, true
 	}
-	if selectedItem == "" || strings.HasPrefix(selectedItem, "Accounts:") {
+	if selectedItem == "" {
 		return models.SearchCriteria{}, false
-	}
-	// An account row in the sidebar scopes the inbox to that account.
-	if m.sidebarCursor >= 0 && m.sidebarCursor < len(m.sidebarItems) &&
-		strings.HasPrefix(m.sidebarItems[m.sidebarCursor], "  ") {
-		selectedItem = "Inbox"
 	}
 
 	criteria, ok := mailboxCriteria(accountID, selectedItem)
 	if !ok {
-		// A custom sidebar row (a tag section entry) filters by that label.
+		// A folder-store entry that is not a mailbox filters by that label.
 		notDeleted := false
 		criteria = models.SearchCriteria{
 			AccountID: accountID,
@@ -423,18 +458,14 @@ func (m Model) scopeCriteria(accountID, selectedItem, tagID, query string) (mode
 }
 
 // currentScope resolves the view the user is looking at right now: the account
-// scope (sidebar selection wins over the pinned scope), the selected sidebar
-// row, the active tag, and the search query.
+// scope (set by the @ picker), the folder row, the active tag, and the search
+// query.
 func (m Model) currentScope() (string, string, string, string) {
 	selectedItem := ""
 	if m.sidebarCursor >= 0 && m.sidebarCursor < len(m.sidebarItems) {
 		selectedItem = m.sidebarItems[m.sidebarCursor]
 	}
-	accountID := strings.TrimSpace(m.activeAccountID)
-	if selected, ok := m.selectedAccountID(); ok {
-		accountID = selected
-	}
-	return accountID, selectedItem, strings.TrimSpace(m.activeTagID), strings.TrimSpace(m.searchQuery)
+	return strings.TrimSpace(m.activeAccountID), selectedItem, strings.TrimSpace(m.activeTagID), strings.TrimSpace(m.searchQuery)
 }
 
 // fetchMailboxCountsCmd loads the true mailbox totals from the store. The list
@@ -451,9 +482,9 @@ func (m Model) fetchMailboxCountsCmd() tea.Cmd {
 
 	return func() tea.Msg {
 		ctx := context.Background()
-		counts := mailboxCountsMsg{scopeKey: scopeKey, folders: make(map[string]int, len(sidebarMailboxes))}
+		counts := mailboxCountsMsg{scopeKey: scopeKey, folders: make(map[string]int, len(folderMailboxes))}
 
-		for _, mailbox := range sidebarMailboxes {
+		for _, mailbox := range folderMailboxes {
 			criteria, ok := mailboxCriteria(accountID, mailbox)
 			if !ok {
 				continue
@@ -496,20 +527,79 @@ func (m Model) fetchMailboxCountsCmd() tea.Cmd {
 	}
 }
 
-// mailboxCriteria maps a sidebar row onto the domain's mailbox definition. The
-// TUI only knows the row's display name; what belongs in that mailbox is the
+// threadCountsMsg carries conversation sizes, keyed by threadCountKey.
+type threadCountsMsg struct {
+	counts map[string]int
+}
+
+// threadCountKey identifies a conversation: thread IDs are only unique within
+// one account.
+func threadCountKey(accountID, threadID string) string {
+	return strings.TrimSpace(accountID) + "\x00" + strings.TrimSpace(threadID)
+}
+
+// threadCountsCmd counts, in the background, the messages of every
+// conversation the page just loaded belongs to (m.threadCountsPage, not
+// every loaded row, so scrolling far does not make each reload count every
+// thread again): one CountMessages per distinct thread, with the criteria the
+// reader's thread view uses. View reads the result from m.threadCounts and
+// never queries.
+func (m Model) threadCountsCmd() tea.Cmd {
+	service := m.service
+	if service == nil {
+		return nil
+	}
+	type thread struct{ accountID, threadID string }
+	seen := map[string]bool{}
+	var threads []thread
+	for _, msg := range m.threadCountsPage {
+		if msg == nil || strings.TrimSpace(msg.ThreadID) == "" {
+			continue
+		}
+		key := threadCountKey(msg.AccountID, msg.ThreadID)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		threads = append(threads, thread{accountID: msg.AccountID, threadID: msg.ThreadID})
+	}
+	if len(threads) == 0 {
+		return nil
+	}
+	return func() tea.Msg {
+		ctx := context.Background()
+		counts := make(map[string]int, len(threads))
+		notDeleted := false
+		for _, t := range threads {
+			count, err := service.CountMessages(ctx, models.SearchCriteria{
+				ThreadID:  t.threadID,
+				AccountID: t.accountID,
+				IsDeleted: &notDeleted,
+			})
+			if err != nil {
+				continue
+			}
+			counts[threadCountKey(t.accountID, t.threadID)] = count
+		}
+		return threadCountsMsg{counts: counts}
+	}
+}
+
+// mailboxCriteria maps a folder tab onto the domain's mailbox definition. The
+// TUI only knows the tab's display name; what belongs in that mailbox is the
 // domain's business, shared with the CLI, the counters and the storage query.
 func mailboxCriteria(accountID, mailbox string) (models.SearchCriteria, bool) {
 	box, ok := models.ParseMailbox(mailbox)
 	if !ok || box == models.MailboxAll || box == models.MailboxFlagged {
-		// The sidebar has no All/Flagged rows; treat them as unknown here so a
-		// tag row named "all" keeps falling through to the label filter.
+		// There are no All/Flagged tabs; treat them as unknown here so a tag
+		// named "all" keeps falling through to the label filter.
 		return models.SearchCriteria{}, false
 	}
 	return box.Criteria(accountID), true
 }
 
-// tagCriteria describes a sidebar tag selection as an unpaginated criteria.
+// tagCriteria describes a tag selection (the @ picker) as an unpaginated
+// criteria.
 func tagCriteria(accountID, tag string) (models.SearchCriteria, bool) {
 	tag = strings.TrimSpace(tag)
 	if tag == "" {
@@ -523,16 +613,13 @@ func tagCriteria(accountID, tag string) (models.SearchCriteria, bool) {
 	}, true
 }
 
-// sidebarMailboxes are the folder rows whose totals the sidebar reports.
-var sidebarMailboxes = []string{"Inbox", "Sent", "Drafts", "Archive", "Trash", "Spam", "Outbox", "Snoozed"}
+// folderMailboxes are the folders in production order: the folder store's
+// rows, and the folders whose totals fetchMailboxCountsCmd reports.
+var folderMailboxes = []string{"Inbox", "Sent", "Drafts", "Archive", "Trash", "Spam", "Outbox", "Snoozed"}
 
 func (m Model) currentMessageScopeKey() string {
-	selectedItem := ""
-	if m.sidebarCursor >= 0 && m.sidebarCursor < len(m.sidebarItems) {
-		selectedItem = strings.TrimSpace(m.sidebarItems[m.sidebarCursor])
-	}
 	return strings.Join([]string{
-		selectedItem,
+		m.currentFolder(),
 		strings.TrimSpace(m.activeAccountID),
 		strings.TrimSpace(m.activeTagID),
 		strings.TrimSpace(m.searchQuery),

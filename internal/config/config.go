@@ -239,6 +239,12 @@ type ThemeConfig struct {
 	Highlight string `mapstructure:"highlight" yaml:"highlight,omitempty"`
 	Faint     string `mapstructure:"faint"     yaml:"faint,omitempty"`
 	Surface   string `mapstructure:"surface"   yaml:"surface,omitempty"`
+	OK        string `mapstructure:"ok"        yaml:"ok,omitempty"`
+	Danger    string `mapstructure:"danger"    yaml:"danger,omitempty"`
+	Snooze    string `mapstructure:"snooze"    yaml:"snooze,omitempty"`
+	Tag       string `mapstructure:"tag"       yaml:"tag,omitempty"`
+	// Accounts colours accounts by their index in config order; the list cycles.
+	Accounts []string `mapstructure:"accounts" yaml:"accounts,omitempty"`
 }
 
 type TUIConfig struct {
@@ -387,13 +393,9 @@ func UsedConfigFile() string {
 
 func setConfigDefaults(v *viper.Viper, configDir string) {
 	v.SetDefault("storage.backend", storageBackendSQLite)
+	// Colours are left unset so the TUI's built-in palette applies; only the
+	// theme name is written into a new config file.
 	v.SetDefault("theme.name", "dark")
-	v.SetDefault("theme.primary", "#FF00FF")
-	v.SetDefault("theme.secondary", "#00FFFF")
-	v.SetDefault("theme.text", "#F6F6F6")
-	v.SetDefault("theme.sub_text", "#B8B8B8")
-	v.SetDefault("theme.highlight", "#FFFFFF")
-	v.SetDefault("theme.faint", "#4A4A4A")
 	v.SetDefault("tui.list_page_size", 30)
 	v.SetDefault("tui.list_prefetch_ahead", 5)
 	v.SetDefault("tui.loading_tick_ms", 120)

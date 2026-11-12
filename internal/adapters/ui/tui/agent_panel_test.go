@@ -230,7 +230,7 @@ func TestAgentPanelListsPendingProposals(t *testing.T) {
 	require.Equal(t, []models.ProposalStatus{models.ProposalPending}, agent.listStatuses)
 	require.Len(t, m.agentPanel.proposals, 2, "only pending proposals are listed")
 	view := ansi.Strip(m.View())
-	assert.Contains(t, view, "Agent proposals (2)")
+	assert.Regexp(t, `AGENT PROPOSALS +2 `, view, "the heading is bold muted with the count on the right")
 	assert.Contains(t, view, "archive")
 	assert.Contains(t, view, "Archive the old newsletter")
 	assert.Contains(t, view, "claude-code · 5m ago")
@@ -275,7 +275,7 @@ func TestAgentPanelApproveCallsDecideAndRefetchesMail(t *testing.T) {
 
 	m = updateModel(t, m, findMsg[agentProposalsLoadedMsg](t, msgs))
 	assert.Equal(t, 1, m.agentPanel.pending)
-	assert.Contains(t, ansi.Strip(m.View()), "Agent proposals (1)")
+	assert.Regexp(t, `AGENT PROPOSALS +1 `, ansi.Strip(m.View()))
 }
 
 func TestAgentPanelRejectCallsDecideWithoutRefetchingMail(t *testing.T) {
@@ -348,7 +348,7 @@ func TestAgentPanelClosesAndKeepsKeysFromTheList(t *testing.T) {
 		}
 		m = updateModel(t, m, closer)
 		assert.False(t, m.agentPanel.active, "%q closes the panel", closer.String())
-		assert.NotContains(t, ansi.Strip(m.View()), "Agent proposals")
+		assert.NotContains(t, ansi.Strip(m.View()), "AGENT PROPOSALS")
 	}
 	assert.Empty(t, agent.decided(), "closing decides nothing")
 }
@@ -480,7 +480,7 @@ func TestAgentPanelShowsLoadErrors(t *testing.T) {
 func TestAgentPanelEmptyState(t *testing.T) {
 	m := openPanel(t, agentModel(&messageServiceStub{inbox: sampleMessages()}, &agentServiceStub{}))
 	view := ansi.Strip(m.View())
-	assert.Contains(t, view, "Agent proposals (0)")
+	assert.Regexp(t, `AGENT PROPOSALS +0 `, view)
 	assert.Contains(t, view, "Nothing is waiting for you.")
 }
 
@@ -500,20 +500,26 @@ func TestAgentPanelPTakesPrecedenceOverATagHotkey(t *testing.T) {
 	tagged[0].Labels = append(tagged[0].Labels, "projects")
 	service := &messageServiceStub{inbox: tagged}
 
+	// In the list, P always means the agent panel; tag hotkeys live in the
+	// @ picker only.
 	withoutAgent := testModelWithService(service)
-	withoutAgent.state = stateSidebar
-	_, ok := findSidebarTagByHotkey(withoutAgent, 'P')
+	withoutAgent.state = stateList
+	_, ok := pickerTagByHotkey(pickerRows(withoutAgent), 'P')
 	require.True(t, ok, "the fixture has a p-tag")
 	withoutAgent = updateModel(t, withoutAgent, keyRune('P'))
-	assert.Equal(t, "projects", withoutAgent.activeTagID, "without an agent P still picks the tag")
+	assert.Empty(t, withoutAgent.activeTagID, "P in the list never picks a tag")
+	assert.Contains(t, withoutAgent.statusMessage, "No AI agent is set up")
 
 	withAgent := agentModel(service, &agentServiceStub{proposals: organizeProposals()})
-	withAgent.state = stateSidebar
+	withAgent.state = stateList
 	withAgent = openPanel(t, withAgent)
 	assert.Empty(t, withAgent.activeTagID)
 	withAgent = updateModel(t, withAgent, tea.KeyMsg{Type: tea.KeyEsc})
+	withAgent = updateModel(t, withAgent, keyRune('@'))
+	require.True(t, withAgent.pickerOpen)
 	withAgent = updateModel(t, withAgent, keyRune('p'))
-	assert.Equal(t, "projects", withAgent.activeTagID, "the lowercase hotkey still picks the tag")
+	assert.Equal(t, "projects", withAgent.activeTagID, "inside the picker p picks the tag")
+	assert.False(t, withAgent.pickerOpen)
 }
 
 func TestAgentDecisionLandsWhileAnotherPromptIsOpen(t *testing.T) {
@@ -521,7 +527,9 @@ func TestAgentDecisionLandsWhileAnotherPromptIsOpen(t *testing.T) {
 	m := openPanel(t, agentModel(&messageServiceStub{inbox: sampleMessages()}, agent))
 	m, cmd := updateModelWithCmd(t, m, keyRune('y'))
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
-	m.aiPromptActive = true
+	m.state = stateCompose
+	m.activeDraft = &models.Message{AccountID: "personal"}
+	m.aiBlock = aiRequest
 	m = updateModel(t, m, cmd())
 	assert.Empty(t, m.agentPanel.deciding, "the outcome is not swallowed by the AI prompt")
 	assert.Equal(t, "Approved: archive — Archive the old newsletter", m.statusMessage)
@@ -539,35 +547,34 @@ func TestAgentHintCountsPendingProposalsOnTheMaintenanceTick(t *testing.T) {
 	m = updateModel(t, m, count)
 	assert.Equal(t, 2, m.agentPanel.pending)
 
-	footer := ansi.Strip(renderFooter(m, 120))
-	assert.Contains(t, footer, "2 agent proposals — P reviews")
-	assert.NotContains(t, footer, "Ready", "the hint takes the idle slot")
-
-	m.setStatus("Synced 3 messages")
-	footer = ansi.Strip(renderFooter(m, 120))
-	assert.Contains(t, footer, "Synced 3 messages")
-	assert.Contains(t, footer, "P", "the hint follows a status message when there is room")
-	assert.Contains(t, footer, "2 proposals")
-
-	m.clearStatus()
+	// The ◆ summary sits in the ruler (row 1 of the header), in every state
+	// and at every width that has one.
+	m.height = 30
 	for _, width := range []int{72, 96, 120} {
 		m.width = width
-		for _, state := range []SessionState{stateSidebar, stateList, stateContent} {
+		for _, state := range []SessionState{stateList, stateContent} {
 			m.state = state
-			assert.Regexpf(t, `2 agent proposals — P reviews|2 proposals · P|P 2`, ansi.Strip(renderFooter(m, width)), "hint at %d, state %d", width, state)
+			header := ansi.Strip(renderHeader(m, width))
+			assert.Regexpf(t, `◆ 2 agent proposals|◆ 2 proposals|◆ 2`, header, "hint at %d, state %d", width, state)
+			assert.NotContains(t, ansi.Strip(renderKeyLine(m, width)), "proposal", "the key line has no agent hint")
 		}
 	}
+	m.state = stateList
+	m.width = 160
+	assert.Contains(t, ansi.Strip(renderHeader(m, 160)), "◆ 2 agent proposals")
 
 	m.agentPanel.pending = 1
-	assert.Contains(t, ansi.Strip(renderFooter(m, 120)), "1 agent proposal — P reviews")
+	assert.Contains(t, ansi.Strip(renderHeader(m, 160)), "◆ 1 agent proposal ")
 	m.agentPanel.pending = 0
-	assert.NotContains(t, ansi.Strip(renderFooter(m, 120)), "proposal")
+	assert.NotContains(t, ansi.Strip(renderHeader(m, 160)), "◆")
 }
 
 func TestAgentHintNeedsAnAgent(t *testing.T) {
 	m := testModel()
+	m.width, m.height = 160, 30
 	m.agentPanel.pending = 3
-	assert.NotContains(t, ansi.Strip(renderFooter(m, 120)), "proposal")
+	assert.NotContains(t, ansi.Strip(renderHeader(m, 160)), "◆")
+	assert.NotContains(t, ansi.Strip(m.View()), "proposal")
 	_, cmd := updateRaw(t, m, maintenanceTickMsg{})
 	assert.False(t, hasMsg[agentCountMsg](drainCmd(t, cmd)))
 }
@@ -592,7 +599,7 @@ func TestReaderMarksAgentDrafts(t *testing.T) {
 	m := readerWith(&messageServiceStub{inbox: []*models.Message{draft}})
 	m.width = 180
 	m.syncContentViewport(true)
-	assert.Contains(t, ansi.Strip(m.View()), "Agent:  written by an AI agent — review before sending")
+	assert.Contains(t, ansi.Strip(m.View()), "agent  written by an AI agent — review before sending")
 }
 
 // hostileProposals are proposals whose agent-written text tries to break out

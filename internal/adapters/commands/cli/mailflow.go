@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,7 +15,50 @@ import (
 	"github.com/kriuchkov/postero/pkg/when"
 )
 
-var unsubscribeYes bool
+var (
+	unsubscribeYes bool
+	unsubscribeVia string
+)
+
+// unsubscribeMethodNames are the --via values.
+var unsubscribeMethodNames = map[string]models.UnsubscribeMethod{
+	"one-click": models.UnsubscribeOneClick,
+	"mail":      models.UnsubscribeMail,
+	"page":      models.UnsubscribeWeb,
+}
+
+func unsubscribeMethodName(method models.UnsubscribeMethod) string {
+	for name, candidate := range unsubscribeMethodNames {
+		if candidate == method {
+			return name
+		}
+	}
+	return "none"
+}
+
+// withOtherWays names the list's other ways after one failed.
+func withOtherWays(err error, target *models.Unsubscribe, failed models.UnsubscribeMethod) error {
+	var others []string
+	for _, method := range target.Methods() {
+		if method != failed {
+			others = append(others, "--via "+unsubscribeMethodName(method))
+		}
+	}
+	if len(others) == 0 {
+		return err
+	}
+	return errors.Wrapf(err, "%s unsubscribe failed (the list also offers %s)",
+		unsubscribeMethodName(failed), strings.Join(others, " or "))
+}
+
+// unsubscribeWays lists what the list offers, for `--via`.
+func unsubscribeWays(target *models.Unsubscribe) string {
+	var names []string
+	for _, method := range target.Methods() {
+		names = append(names, unsubscribeMethodName(method))
+	}
+	return strings.Join(names, ", ")
+}
 
 var unsubscribeCmd = &cobra.Command{
 	Use:   "unsubscribe <id>",
@@ -22,7 +66,10 @@ var unsubscribeCmd = &cobra.Command{
 	Long: `Unsubscribe shows how the list lets you leave — a one-click request, an
 unsubscribe mail, or only a web page — and acts on it with --yes. A web page is
 never opened for you: its URL is printed, since visiting it tells the sender
-that the address reads its mail.`,
+that the address reads its mail.
+
+It picks the safest way the list offers; --via one-click, mail or page picks
+another, for when the first one failed.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		service, cfg, err := appcore.NewMessageService()
@@ -35,11 +82,23 @@ that the address reads its mail.`,
 		}
 		target := message.Meta.Unsubscribe
 		out := cmd.OutOrStdout()
-		switch target.Method() {
+		method := target.Method()
+		if via := strings.TrimSpace(strings.ToLower(unsubscribeVia)); via != "" {
+			picked, known := unsubscribeMethodNames[via]
+			if !known {
+				return errors.Errorf("--via takes one-click, mail or page, not %q", unsubscribeVia)
+			}
+			if !slices.Contains(target.Methods(), picked) {
+				return errors.Errorf("this list does not offer %s; it offers: %s", via, unsubscribeWays(target))
+			}
+			method = picked
+		}
+		switch method {
 		case models.UnsubscribeNone:
 			return errors.New("this message offers no way to unsubscribe")
 		case models.UnsubscribeWeb:
-			fmt.Fprintf(out, "This list only offers a web page: %s\n", target.HTTPS)
+			fmt.Fprintf(out, "The list's unsubscribe page: %s\n", target.HTTPS)
+			fmt.Fprintln(out, "Opening it tells the sender this address reads its mail.")
 			return nil
 		case models.UnsubscribeOneClick:
 			fmt.Fprintf(out, "One-click unsubscribe via %s\n", target.HTTPS)
@@ -52,9 +111,9 @@ that the address reads its mail.`,
 			return nil
 		}
 		from := senderFor(cfg, message.AccountID)
-		result, err := service.Unsubscribe(commandContext(), message.ID, from)
+		result, err := service.UnsubscribeVia(commandContext(), message.ID, from, method)
 		if err != nil {
-			return err
+			return withOtherWays(err, target, method)
 		}
 		fmt.Fprintf(out, "Unsubscribed (%s)\n", result.Target)
 		return nil
@@ -199,6 +258,8 @@ var inviteCmd = &cobra.Command{
 
 func init() {
 	unsubscribeCmd.Flags().BoolVar(&unsubscribeYes, "yes", false, "unsubscribe instead of only showing how")
+	unsubscribeCmd.Flags().
+		StringVar(&unsubscribeVia, "via", "", "how to leave: one-click, mail or page (default: the safest the list offers)")
 	outboxCmd.AddCommand(outboxFlushCmd)
 	outboxCmd.AddCommand(outboxCancelCmd)
 	rootCmd.AddCommand(unsubscribeCmd, snoozeCmd, outboxCmd, inviteCmd)

@@ -60,9 +60,9 @@ func (m *Model) sendActiveDraft() (tea.Cmd, bool) {
 		if !m.sendActiveDraftNow() {
 			return nil, false
 		}
-		return m.closeComposeToList("Message sent"), true
+		return m.closeComposeToOrigin(statusKindOK, "Message sent"), true
 	}
-	draft, ok := m.queueActiveDraft(time.Now().Add(window))
+	draft, ok := m.queueActiveDraft(m.clock().Add(window))
 	if !ok {
 		return nil, false
 	}
@@ -70,14 +70,14 @@ func (m *Model) sendActiveDraft() (tea.Cmd, bool) {
 	m.pendingSend = &pendingSend{id: draft.ID, token: m.sendToken, due: draft.Meta.SendAt}
 	token := m.sendToken
 	return tea.Batch(
-		m.closeComposeToList("Sending in "+secondsLabel(window)+" — u to undo"),
+		m.closeComposeToOrigin(statusKindPending, "Sending in "+secondsLabel(window)+" — u to undo"),
 		tea.Tick(window, func(time.Time) tea.Msg { return outboxDueMsg{token: token} }),
 	), true
 }
 
 // scheduleActiveDraft queues the draft for a later time (":send-at").
 func (m *Model) scheduleActiveDraft(argument string) tea.Cmd {
-	at, err := when.Parse(argument, time.Now())
+	at, err := when.Parse(argument, m.clock())
 	if err != nil {
 		m.setError(err.Error())
 		return nil
@@ -85,7 +85,7 @@ func (m *Model) scheduleActiveDraft(argument string) tea.Cmd {
 	if _, ok := m.queueActiveDraft(at); !ok {
 		return nil
 	}
-	return m.closeComposeToList("Scheduled to send " + humanTime(at, time.Now()))
+	return m.closeComposeToOrigin(statusKindOK, "Scheduled to send "+humanTime(at, m.clock()))
 }
 
 func (m *Model) queueActiveDraft(sendAt time.Time) (*models.Message, bool) {
@@ -140,8 +140,8 @@ func (m Model) reopenDraft(draft *models.Message, hint string) (Model, tea.Cmd) 
 	if full, err := m.service.GetMessage(context.Background(), draft.ID); err == nil && full != nil {
 		draft = full
 	}
-	m.enterComposeState(draft, 3)
-	m.setComposeContext("Composer", hint)
+	m.enterComposeState(draft, focusBody)
+	m.setComposeTitle("Composer")
 	m.composeEditing = false
 	m.setStatus(hint)
 	return m, nil
@@ -158,7 +158,7 @@ func (m Model) handleOutboxDue(msg outboxDueMsg) (Model, tea.Cmd) {
 		return m, tea.Tick(2*time.Second, func(time.Time) tea.Msg { return outboxDueMsg{token: token} })
 	}
 	m.pendingSend = nil
-	return m, m.flushOutboxCmd(time.Now())
+	return m, m.flushOutboxCmd(m.clock())
 }
 
 // flushOutboxCmd sends what the outbox has due by now. Only one pass runs at
@@ -185,9 +185,9 @@ func (m Model) handleOutboxFlushed(msg outboxFlushedMsg) (Model, tea.Cmd) {
 	case msg.report.Failed > 0:
 		m.setError("Sending failed: " + msg.report.LastError + " — it stays in the Outbox and will be retried")
 	case msg.report.Sent == 1:
-		m.setStatus("Message sent")
+		m.setOK("Message sent")
 	case msg.report.Sent > 1:
-		m.setStatus(fmt.Sprintf("%d messages sent", msg.report.Sent))
+		m.setOK(fmt.Sprintf("%d messages sent", msg.report.Sent))
 	default:
 		return m, nil
 	}
@@ -224,10 +224,11 @@ func (m *Model) maintenanceCmd() tea.Cmd {
 	}
 	m.outboxFlushing = true
 	service := m.service
+	clock := m.clock
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), flushTimeout)
 		defer cancel()
-		now := time.Now()
+		now := clock()
 		woken, err := service.WakeSnoozed(ctx, now)
 		if err != nil {
 			return maintenanceDoneMsg{err: err}
@@ -246,7 +247,7 @@ func (m Model) handleMaintenanceDone(msg maintenanceDoneMsg) (Model, tea.Cmd) {
 	case msg.report.Failed > 0:
 		m.setError("Sending failed: " + msg.report.LastError + " — it stays in the Outbox and will be retried")
 	case msg.report.Sent > 0 || msg.woken > 0:
-		m.setStatus(maintenanceStatus(msg))
+		m.setOK(maintenanceStatus(msg))
 	}
 	if msg.report.Sent > 0 || msg.report.Failed > 0 || msg.woken > 0 {
 		cmds = append(cmds, m.fetchMessages(), m.fetchMailboxCountsCmd())

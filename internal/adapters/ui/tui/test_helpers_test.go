@@ -46,17 +46,21 @@ type messageServiceStub struct {
 	unsubscribeFrom  string
 	unsubscribe      models.UnsubscribeResult
 	unsubscribeErr   error
-	inviteResponses  []models.CalendarResponse
-	inviteFrom       string
-	snoozeCalls      map[string]time.Time
-	wakeCalls        int
-	queueCalls       map[string]time.Time
-	cancelCalls      []string
-	flushCalls       int
-	flushReport      models.OutboxReport
-	knownAddresses   []string
-	decrypted        *models.Message
-	decryptCalls     []string
+	// unsubscribeVia records the methods UnsubscribeVia was asked for; it
+	// answers with unsubscribeViaTarget.
+	unsubscribeVia       []models.UnsubscribeMethod
+	unsubscribeViaTarget string
+	inviteResponses      []models.CalendarResponse
+	inviteFrom           string
+	snoozeCalls          map[string]time.Time
+	wakeCalls            int
+	queueCalls           map[string]time.Time
+	cancelCalls          []string
+	flushCalls           int
+	flushReport          models.OutboxReport
+	knownAddresses       []string
+	decrypted            *models.Message
+	decryptCalls         []string
 }
 
 type draftAssistantStub struct {
@@ -275,6 +279,19 @@ func (s *messageServiceStub) Unsubscribe(_ context.Context, id, from string) (mo
 	return s.unsubscribe, s.unsubscribeErr
 }
 
+// UnsubscribeVia answers the method preset in unsubscribe with unsubscribe
+// and unsubscribeErr, and any other method with success at
+// unsubscribeViaTarget.
+func (s *messageServiceStub) UnsubscribeVia(_ context.Context, id, from string, method models.UnsubscribeMethod) (models.UnsubscribeResult, error) {
+	s.unsubscribeVia = append(s.unsubscribeVia, method)
+	s.unsubscribeCalls = append(s.unsubscribeCalls, id)
+	s.unsubscribeFrom = from
+	if method == s.unsubscribe.Method {
+		return s.unsubscribe, s.unsubscribeErr
+	}
+	return models.UnsubscribeResult{Method: method, Target: s.unsubscribeViaTarget}, nil
+}
+
 func (s *messageServiceStub) RespondToInvitation(_ context.Context, _, from string, response models.CalendarResponse) error {
 	s.inviteResponses = append(s.inviteResponses, response)
 	s.inviteFrom = from
@@ -331,7 +348,7 @@ func testModel() Model {
 func testModelWithService(service *messageServiceStub) Model {
 	messages := append([]*models.Message{}, service.inbox...)
 	m := Model{
-		state:            stateSidebar,
+		state:            stateList,
 		keys:             defaultKeyMap(),
 		styles:           DefaultStyles(),
 		sidebarItems:     []string{"Inbox", "Sent", "Drafts", "Archive", "Trash", "Spam"},
@@ -366,7 +383,7 @@ func testModelWithService(service *messageServiceStub) Model {
 		}(),
 	}
 	m.accountEmails["work"] = "work@example.com"
-	m.applySearchInputStyles(false)
+	m.applySearchInputStyles()
 	return m
 }
 
@@ -631,7 +648,8 @@ func containsAllLabels(labels, expected []string) bool {
 }
 
 func filterTestLabels(labels []string, excluded string) []string {
-	filtered := labels[:0]
+	// A new slice: messages may share a labels slice.
+	filtered := make([]string, 0, len(labels))
 	for _, label := range labels {
 		if label != excluded {
 			filtered = append(filtered, label)

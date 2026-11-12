@@ -95,3 +95,31 @@ func TestRepositoryMutationsAndDelete(t *testing.T) {
 	_, err = repo.GetByID(ctx, message.ID)
 	require.ErrorIs(t, err, coreerrors.ErrMessageNotFound)
 }
+
+func TestSearchFillsAttachmentSummary(t *testing.T) {
+	repo, err := NewRepository(t.TempDir())
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	require.NoError(t, repo.Save(ctx, &models.Message{
+		ID:     "with-file",
+		Labels: []string{"inbox"},
+		Attachments: []*models.Attachment{
+			{Filename: "invoice.pdf", MimeType: "application/pdf", Size: 1024, Data: []byte("pdf")},
+		},
+	}))
+	require.NoError(t, repo.Save(ctx, &models.Message{ID: "plain", Labels: []string{"inbox"}}))
+
+	found, err := repo.Search(ctx, models.SearchCriteria{Labels: []string{"inbox"}})
+	require.NoError(t, err)
+	require.Len(t, found, 2)
+	byID := map[string]*models.Message{found[0].ID: found[0], found[1].ID: found[1]}
+	assert.Equal(t, []models.AttachmentInfo{{Filename: "invoice.pdf", Size: 1024, MimeType: "application/pdf"}},
+		byID["with-file"].AttachmentSummary)
+	assert.Nil(t, byID["plain"].AttachmentSummary)
+
+	// The summary is never written to disk.
+	stored, err := repo.GetByID(ctx, "with-file")
+	require.NoError(t, err)
+	assert.Nil(t, stored.AttachmentSummary)
+}

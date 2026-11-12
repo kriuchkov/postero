@@ -9,10 +9,14 @@ import (
 )
 
 type keyMap struct {
-	Up         key.Binding
-	Down       key.Binding
-	Left       key.Binding
-	Right      key.Binding
+	Up    key.Binding
+	Down  key.Binding
+	Left  key.Binding
+	Right key.Binding
+	// NextTab and PrevTab (tab, shift+tab) switch the mailbox tab in B, as
+	// ←→ do.
+	NextTab    key.Binding
+	PrevTab    key.Binding
 	Refresh    key.Binding
 	Search     key.Binding
 	MarkRead   key.Binding
@@ -49,24 +53,32 @@ type keyMap struct {
 	Agent      key.Binding // opens the review of what AI agents proposed
 	Esc        key.Binding
 	Enter      key.Binding
-	// CycleFocus rotates sidebar → list → reader → sidebar.
-	CycleFocus key.Binding
+	// Preview (space) opens D, the preview overlay over the list
+	// (preview.go).
+	Preview key.Binding
+	// Scope opens the @ picker: account scope and tag filter.
+	Scope key.Binding
+	// Help opens the ? overlay that lists FullHelp.
+	Help key.Binding
 }
 
 func (k keyMap) ShortHelp() []key.Binding {
 	return []key.Binding{k.Up, k.Down, k.Left, k.Right, k.Enter, k.Search, k.Quit}
 }
 
+// FullHelp lists the bindings by group, in the order the ? overlay shows
+// them (helpGroupNames names each group; help.go adds the chords that have no
+// binding of their own).
 func (k keyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
-		{k.Up, k.Down, k.Left, k.Right, k.CycleFocus},
-		{k.Enter, k.Search, k.Refresh},
+		{k.Up, k.Down, k.NextTab, k.PrevTab, k.Left, k.Right, k.Top, k.Bottom, k.HalfDown, k.HalfUp, k.PageDown, k.PageUp},
+		{k.Enter, k.Preview, k.Scope, k.Search, k.Help},
+		{k.Archive, k.Spam, k.Delete, k.Snooze, k.MarkRead, k.Invite, k.Unsub},
+		{k.Compose, k.Reply, k.ReplyAll, k.Forward, k.ReplyAI},
 		{k.Undo, k.Repeat, k.Agent},
-		{k.HalfUp, k.HalfDown, k.Top, k.Bottom},
-		{k.Compose, k.Reply, k.ReplyAll, k.Forward},
-		{k.Archive, k.Spam, k.Delete},
+		{k.Thread, k.Files, k.Download, k.Links, k.ToggleURLs, k.SafeView, k.Decrypt},
 		{k.Edit, k.SaveDraft, k.Send},
-		{k.Quit},
+		{k.Refresh, k.Quit},
 	}
 }
 
@@ -75,8 +87,10 @@ func defaultKeyMap() keyMap {
 	return keyMap{
 		Up:         key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("k/↑", "up")),
 		Down:       key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("j/↓", "down")),
-		Left:       key.NewBinding(key.WithKeys("left", "h"), key.WithHelp("h/←", "left")),
-		Right:      key.NewBinding(key.WithKeys("right", "l"), key.WithHelp("l/→", "right")),
+		Left:       key.NewBinding(key.WithKeys("left", "h"), key.WithHelp("←→", "tabs")),
+		Right:      key.NewBinding(key.WithKeys("right", "l"), key.WithHelp("←→", "tabs")),
+		NextTab:    key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab/⇧tab", "next/previous mailbox")),
+		PrevTab:    key.NewBinding(key.WithKeys("shift+tab"), key.WithHelp("tab/⇧tab", "next/previous mailbox")),
 		Refresh:    key.NewBinding(key.WithKeys("ctrl+r"), key.WithHelp("ctrl+r", "refresh")),
 		Search:     key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "search")),
 		MarkRead:   key.NewBinding(key.WithKeys("m"), key.WithHelp("m", "mark read")),
@@ -95,25 +109,28 @@ func defaultKeyMap() keyMap {
 		Forward:    key.NewBinding(key.WithKeys("f"), key.WithHelp("f", "forward")),
 		Archive:    key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "archive")),
 		Spam:       key.NewBinding(key.WithKeys("!"), key.WithHelp("!", "spam")),
-		Delete:     key.NewBinding(key.WithKeys("d", "delete"), key.WithHelp("d", "delete")),
+		Delete:     key.NewBinding(key.WithKeys("d", "delete"), key.WithHelp("d", "trash")),
 		Edit:       key.NewBinding(key.WithKeys("i"), key.WithHelp("i", "edit field")),
 		Send:       key.NewBinding(key.WithKeys("ctrl+x"), key.WithHelp("ctrl+x", "send")),
 		SaveDraft:  key.NewBinding(key.WithKeys("ctrl+o"), key.WithHelp("ctrl+o", "save draft")),
 		Download:   key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "save attachments")),
 		ToggleURLs: key.NewBinding(key.WithKeys("U"), key.WithHelp("U", "full urls")),
 		Links:      key.NewBinding(key.WithKeys("L"), key.WithHelp("L", "links")),
-		SafeView:   key.NewBinding(key.WithKeys("B"), key.WithHelp("B", "safe browser view")),
-		Thread:     key.NewBinding(key.WithKeys("t"), key.WithHelp("t", "conversation")),
+		SafeView:   key.NewBinding(key.WithKeys("B"), key.WithHelp("B", "safe view")),
+		Thread:     key.NewBinding(key.WithKeys("t"), key.WithHelp("t", "thread")),
 		Unsub:      key.NewBinding(key.WithKeys("X"), key.WithHelp("X", "unsubscribe")),
 		Snooze:     key.NewBinding(key.WithKeys("z"), key.WithHelp("z", "snooze")),
 		Invite:     key.NewBinding(key.WithKeys("I"), key.WithHelp("I", "answer invitation")),
-		Files:      key.NewBinding(key.WithKeys("v"), key.WithHelp("v", "attachments")),
+		Files:      key.NewBinding(key.WithKeys("v"), key.WithHelp("v", "files")),
 		Decrypt:    key.NewBinding(key.WithKeys("D"), key.WithHelp("D", "decrypt")),
 		ReplyAI:    key.NewBinding(key.WithKeys("A"), key.WithHelp("A", "ai reply")),
 		Agent:      key.NewBinding(key.WithKeys("P"), key.WithHelp("P", "agent proposals")),
 		Esc:        key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "cancel")),
-		Enter:      key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "select/new line")),
-		CycleFocus: key.NewBinding(key.WithKeys("ctrl+h"), key.WithHelp("ctrl+h", "next pane")),
+		Enter:      key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "read")),
+		// A terminal sends space as KeySpace whose String() is " ".
+		Preview: key.NewBinding(key.WithKeys(" "), key.WithHelp("space", "preview")),
+		Scope:   key.NewBinding(key.WithKeys("@"), key.WithHelp("@", "account")),
+		Help:    key.NewBinding(key.WithKeys("?"), key.WithHelp("?", "help")),
 	}
 }
 
@@ -125,7 +142,7 @@ func keyMapFromConfig(cfg config.KeybindingsConfig) keyMap {
 	bindings.Reply = newBinding(cfg.Reply, []string{"r"}, "reply")
 	bindings.Forward = newBinding(cfg.Forward, []string{"f"}, "forward")
 	bindings.Search = newBinding(cfg.Search, []string{"/"}, "search")
-	bindings.Delete = newBinding(cfg.Delete, []string{"d", "delete"}, "delete")
+	bindings.Delete = newBinding(cfg.Delete, []string{"d", "delete"}, "trash")
 	bindings.MarkRead = newBinding(cfg.MarkRead, []string{"m"}, "mark read")
 	return bindings
 }

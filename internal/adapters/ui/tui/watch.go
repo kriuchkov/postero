@@ -35,7 +35,7 @@ func (m Model) handleMailArrived(msg mailArrivedMsg) (Model, tea.Cmd) {
 	}
 	cmds := []tea.Cmd{m.watchMailCmd()}
 	if m.canSyncAccounts() {
-		cmds = append(cmds, m.syncAccountsCmd())
+		cmds = append(cmds, m.syncAccountsCmd(false))
 	}
 	return m, tea.Batch(cmds...)
 }

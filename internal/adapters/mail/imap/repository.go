@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	imapclient "github.com/emersion/go-imap/client"
 	"github.com/go-faster/errors"
 
+	coreerrors "github.com/kriuchkov/postero/internal/core/errors"
 	"github.com/kriuchkov/postero/internal/core/models"
 	"github.com/kriuchkov/postero/internal/core/ports"
 	"github.com/kriuchkov/postero/pkg/mimeparse"
@@ -76,7 +78,7 @@ func (r *Repository) Connect(ctx context.Context, host string, port int, usernam
 		client, err = imapclient.Dial(address)
 	}
 	if err != nil {
-		return errors.Wrap(err, "dial imap")
+		return coreerrors.ConnectionFailed(address, dialCause(err))
 	}
 
 	if authType == "oauth2" {
@@ -98,6 +100,21 @@ func (r *Repository) Connect(ctx context.Context, host string, port int, usernam
 	r.client = client
 	r.connected = true
 	return nil
+}
+
+// dialCause is the short reason a dial failed: `connection refused` rather
+// than `dial tcp 192.0.2.10:993: connect: connection refused`, since the
+// error already names the server.
+func dialCause(err error) error {
+	var syscallErr *os.SyscallError
+	if errors.As(err, &syscallErr) {
+		return syscallErr.Err
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Err != nil {
+		return opErr.Err
+	}
+	return err
 }
 
 // isLoopbackHost reports whether host is localhost or a loopback IP, where a

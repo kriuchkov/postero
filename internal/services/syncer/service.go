@@ -103,8 +103,44 @@ func (s *Service) syncTarget(ctx context.Context, target models.SyncTarget) ([]*
 	if err := s.persist(ctx, target.AccountName, messages); err != nil {
 		return nil, err
 	}
+	s.pushPendingTrash(ctx, repo, target.AccountName)
 
 	return messages, nil
+}
+
+// pushPendingTrash moves the account's messages whose trash move failed
+// earlier (TrashPending, set by the message service) to the server's trash,
+// over the sync's own connection. A move that fails again stays pending for
+// the next sync; it never fails the sync.
+func (s *Service) pushPendingTrash(ctx context.Context, repo ports.IMAPRepository, accountName string) {
+	deleted := true
+	trashed, err := s.store.Search(ctx, models.SearchCriteria{AccountID: accountName, IsDeleted: &deleted})
+	if err != nil {
+		return
+	}
+	for _, listed := range trashed {
+		if listed == nil || !listed.Meta.TrashPending {
+			continue
+		}
+		// Search may return summaries; save the full message.
+		msg, err := s.store.GetByID(ctx, listed.ID)
+		if err != nil || msg == nil || !msg.IsDeleted || !msg.Meta.TrashPending {
+			continue
+		}
+		if msg.UID == 0 || strings.TrimSpace(msg.Mailbox) == "" {
+			// Nothing on the server to move.
+			msg.Meta.TrashPending = false
+			_ = s.store.Save(ctx, msg)
+			continue
+		}
+		trash, err := repo.MoveToTrash(ctx, msg.Mailbox, msg.UID)
+		if err != nil {
+			continue
+		}
+		msg.Mailbox, msg.UID = trash, 0
+		msg.Meta.TrashPending = false
+		_ = s.store.Save(ctx, msg)
+	}
 }
 
 // batchSaver is an optional capability: a store that can persist many messages
@@ -184,8 +220,10 @@ func (s *Service) mergeLocalState(ctx context.Context, msg *models.Message) bool
 		msg.Meta.Crypto = existing.Meta.Crypto
 		msg.Signed = nil
 	}
-	// Snoozing and answers to invitations are local-only too.
+	// Snoozing, answers to invitations and a trash move still owed to the
+	// server are local-only too.
 	msg.Meta.SnoozedUntil = existing.Meta.SnoozedUntil
+	msg.Meta.TrashPending = existing.Meta.TrashPending
 	if msg.Meta.Calendar != nil && existing.Meta.Calendar != nil {
 		msg.Meta.Calendar.Response = existing.Meta.Calendar.Response
 	}

@@ -3,6 +3,7 @@ package tui
 import (
 	"testing"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 
 	"github.com/kriuchkov/postero/internal/config"
@@ -30,7 +31,24 @@ func TestKeyMapFromConfigOverridesOnlyConfiguredActions(t *testing.T) {
 	assert.Equal(t, []string{"?"}, bindings.Search.Keys())
 	// Unconfigured actions keep their defaults.
 	assert.Equal(t, []string{"c"}, bindings.Compose.Keys())
-	assert.Equal(t, []string{"ctrl+h"}, bindings.CycleFocus.Keys())
+	assert.Equal(t, []string{"@"}, bindings.Scope.Keys())
+}
+
+func TestKeyMapHasPreviewScopeAndHelpButNoCycleFocus(t *testing.T) {
+	t.Parallel()
+
+	keys := defaultKeyMap()
+	assert.Equal(t, []string{" "}, keys.Preview.Keys(), "a terminal sends space as \" \"")
+	assert.Equal(t, "space", keys.Preview.Help().Key)
+	assert.Equal(t, []string{"@"}, keys.Scope.Keys())
+	assert.Equal(t, []string{"?"}, keys.Help.Keys())
+	assert.Equal(t, "←→", keys.Left.Help().Key)
+	assert.Equal(t, "tabs", keys.Right.Help().Desc)
+	for _, group := range keys.FullHelp() {
+		for _, binding := range group {
+			assert.NotContains(t, binding.Keys(), "ctrl+h", "ctrl+h is unbound (D14)")
+		}
+	}
 }
 
 func TestKeyMapFromConfigEmptyKeepsDefaults(t *testing.T) {
@@ -54,4 +72,20 @@ func TestFullHelpIncludesAllGroups(t *testing.T) {
 		total += len(group)
 	}
 	assert.GreaterOrEqual(t, total, 20, "full help should surface the bulk of the bindings")
+}
+
+// TestKeyLinesFollowRebindings: the key lines show the keys the user bound,
+// as the ? help does, and keep their drop orders.
+func TestKeyLinesFollowRebindings(t *testing.T) {
+	m := testModel()
+	m.keys = keyMapFromConfig(config.KeybindingsConfig{Reply: "e", Search: "ctrl+f", Quit: "Q", Delete: "x"})
+	m.width, m.height = 160, 36
+	keys := ansi.Strip(renderKeyLine(m, 160))
+	for _, want := range []string{"e reply", "x trash", "ctrl+f search", "Q quit"} {
+		assert.Contains(t, keys, want)
+	}
+	assert.NotContains(t, keys, " r reply")
+	narrow := fitKeyItems(browseKeyItems(m, tierWide), 60)
+	assert.Equal(t, -1, indexKeyItem(narrow, "q"), "a rebound key still drops in its place")
+	assert.Equal(t, -1, indexKeyItem(narrow, "d"))
 }

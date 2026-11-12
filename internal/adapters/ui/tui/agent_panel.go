@@ -58,7 +58,7 @@ type agentPanelState struct {
 	// deciding is the proposal whose decision is in flight; a second y or n
 	// waits for it, so one keypress never becomes two decisions.
 	deciding string
-	// pending is the number of proposals waiting, for the footer hint.
+	// pending is the number of proposals waiting, for the ruler's ◆ summary.
 	pending int
 	// generation invalidates answers to queries started before the latest
 	// load or decision, so a slow, stale answer never overwrites a newer one.
@@ -406,7 +406,7 @@ func (m *Model) loadAgentProposalsCmd() tea.Cmd {
 	}
 }
 
-// agentCountCmd refreshes the pending count for the footer hint. It runs on
+// agentCountCmd refreshes the pending count for the ruler's ◆ summary. It runs on
 // the maintenance tick and costs one ledger query.
 func (m Model) agentCountCmd() tea.Cmd {
 	if m.agent == nil {
@@ -696,10 +696,9 @@ type agentPanelBox struct {
 }
 
 func (m Model) agentPanelBox() agentPanelBox {
-	boxWidth := min(clampInt(m.width-8, 44, 100), max(m.width, 24))
-	contentWidth := max(boxWidth-2, 22)
+	contentWidth := max(panelWidth(m.width, 100)-2, 2)
 	return agentPanelBox{
-		row:    lipgloss.NewStyle().Background(m.styles.Palette.Surface).Width(contentWidth),
+		row:    lipgloss.NewStyle().Width(contentWidth),
 		margin: "  ",
 		inner:  contentWidth - 4,
 	}
@@ -709,16 +708,14 @@ func (b agentPanelBox) line(style lipgloss.Style, text string) string {
 	return style.Render(b.margin + truncateText(text, b.inner))
 }
 
-// renderAgentPanel draws the proposal list as a centered modal. Like the
-// other modals every row is a single style over plain text at the full width,
-// so the Surface background has no gaps.
+// renderAgentPanel draws the proposal list as a centered window in the D
+// frame language: a rounded accent border with no fill. The approve and
+// reject keys stay inside, next to what they decide.
 func (m Model) renderAgentPanel() string {
 	rows, _ := m.agentPanelLayout()
-	p := m.styles.Palette
 	return lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(p.Primary).
-		BorderBackground(p.Surface).
+		BorderForeground(m.styles.Palette.Highlight).
 		Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
 }
 
@@ -750,13 +747,14 @@ func (m Model) agentPanelLayout() ([]string, agentPanelView) {
 	blank := box.row.Render("")
 	proposals := m.agentPanel.proposals
 
-	title := "Agent proposals"
+	count := ""
 	if !m.agentPanel.loading || len(proposals) > 0 {
-		title += " (" + strconv.Itoa(len(proposals)) + ")"
+		count = strconv.Itoa(len(proposals))
 	}
 	top := []string{
 		blank,
-		box.line(box.row.Foreground(p.Highlight).Bold(true), title),
+		box.margin + spreadParts([]rowPart{{text: "AGENT PROPOSALS", fg: p.SubText, bold: true}},
+			[]rowPart{{text: count, fg: p.SubText}}, box.inner) + "  ",
 		box.line(box.row.Foreground(p.SubText), "Nothing an agent asks for happens until you approve it."),
 		blank,
 	}
@@ -855,7 +853,7 @@ func (m Model) agentBodyRows(box agentPanelBox, detail agentDetail, room int) ([
 func (m Model) agentProposalRows(box agentPanelBox, visible int) []string {
 	p := m.styles.Palette
 	proposals := m.agentPanel.proposals
-	now := time.Now()
+	now := m.clock()
 	first := clampInt(m.agentPanel.cursor-visible/2, 0, max(len(proposals)-visible, 0))
 	kindWidth := len("unsubscribe")
 	rightWidth := max(box.inner/3, 12)
@@ -970,7 +968,7 @@ func (m Model) agentProposalDetail(box agentPanelBox) agentDetail {
 		out.essential = append(out.essential, field(plain, "Label:", "+"+sanitizeCellText(proposal.Label)))
 	case models.ProposalSnooze:
 		if !proposal.Until.IsZero() {
-			out.essential = append(out.essential, field(plain, "Until:", humanTime(proposal.Until, time.Now())))
+			out.essential = append(out.essential, field(plain, "Until:", humanTime(proposal.Until, m.clock())))
 		}
 	case models.ProposalArchive, models.ProposalMarkRead, models.ProposalUnsubscribe, models.ProposalSend:
 	}
@@ -1064,44 +1062,6 @@ func (m Model) unsubscribeValue(part detailField, accountID string) string {
 		return "a mail from " + from
 	}
 	return part.value
-}
-
-// agentHintForms are the footer hint from widest to narrowest.
-func agentHintForms(pending int) []string {
-	noun := "proposals"
-	if pending == 1 {
-		noun = "proposal"
-	}
-	count := strconv.Itoa(pending)
-	return []string{
-		count + " agent " + noun + " — P reviews",
-		count + " " + noun + " · P",
-		"P " + count,
-	}
-}
-
-// footerAgentHint says that an agent is waiting for a decision, in the widest
-// form that fits room; when the status bar is idle the narrowest form is
-// always shown, since it is no wider than the "Ready" it replaces.
-func footerAgentHint(m Model, room int, idle bool) string {
-	if m.agent == nil || m.agentPanel.pending <= 0 {
-		return ""
-	}
-	style := lipgloss.NewStyle().
-		Bold(true).
-		Foreground(m.styles.Palette.Highlight).
-		Background(m.styles.Palette.Primary).
-		Padding(0, 1)
-	forms := agentHintForms(m.agentPanel.pending)
-	for _, form := range forms {
-		if rendered := style.Render(form); lipgloss.Width(rendered) <= room {
-			return rendered
-		}
-	}
-	if idle {
-		return style.Render(forms[len(forms)-1])
-	}
-	return ""
 }
 
 // agentDraftRow marks a message an AI agent wrote, so it is never mistaken

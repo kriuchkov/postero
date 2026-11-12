@@ -15,12 +15,19 @@ import (
 
 // pessimisticWidth counts every pictographic-ish rune as at least 2 cells —
 // the widest a terminal might render it — to flag lines that could exceed the
-// terminal width even when the measured width says they fit.
+// terminal width even when the measured width says they fit. The TUI's own
+// chrome glyphs (★ ✓ ✗ ✎ ⚠ ❯ ⧗ …) count as 1 cell: they are drawn alone, in
+// text presentation, never followed by VS16. Mail content is sanitised before
+// it is drawn (sanitizeCellText turns ★ into *, ⚠ into (!)).
 func pessimisticWidth(s string) int {
 	w := 0
 	g := uniseg.NewGraphemes(s)
 	for g.Next() {
 		cw := g.Width()
+		if runes := g.Runes(); len(runes) == 1 && isChromeGlyph(runes[0]) {
+			w += cw
+			continue
+		}
 		if slices.ContainsFunc(g.Runes(), isPictographRune) {
 			if cw < 2 {
 				cw = 2
@@ -57,7 +64,7 @@ func TestRealMailboxWidthHazards(t *testing.T) {
 		m.allMessages = msgs
 		m.sidebarTagSource = msgs
 		m.accountNames = []string{"personal", "work"}
-		m.sidebarItems = []string{"Inbox", "Sent", "Drafts", "Archive", "Trash", "Spam", "", "Accounts:", "  personal", "  work"}
+		m.sidebarItems = append([]string{}, folderMailboxes...)
 		for cursor := range msgs {
 			m.listCursor = cursor
 			for _, state := range []SessionState{stateList, stateContent} {

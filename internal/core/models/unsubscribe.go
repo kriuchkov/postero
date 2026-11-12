@@ -50,6 +50,25 @@ func (u *Unsubscribe) Method() UnsubscribeMethod {
 	}
 }
 
+// Methods are every way the list offers, safest first: what is left to try
+// when the one Method picks fails.
+func (u *Unsubscribe) Methods() []UnsubscribeMethod {
+	if u == nil {
+		return nil
+	}
+	var methods []UnsubscribeMethod
+	if u.OneClick && u.HTTPS != "" {
+		methods = append(methods, UnsubscribeOneClick)
+	}
+	if _, ok := u.MailtoTarget(); ok {
+		methods = append(methods, UnsubscribeMail)
+	}
+	if u.HTTPS != "" {
+		methods = append(methods, UnsubscribeWeb)
+	}
+	return methods
+}
+
 // MailtoTarget is a parsed mailto: URL.
 type MailtoTarget struct {
 	Address string
@@ -87,8 +106,7 @@ func (u *Unsubscribe) MailtoTarget() (MailtoTarget, bool) {
 // unsubscribe request — which proves the address is read — in cleartext.
 func ParseUnsubscribe(listUnsubscribe, listUnsubscribePost string) *Unsubscribe {
 	result := &Unsubscribe{}
-	for part := range strings.SplitSeq(listUnsubscribe, ",") {
-		target := strings.Trim(strings.TrimSpace(part), "<>")
+	for _, target := range unsubscribeTargets(listUnsubscribe) {
 		target = strings.Join(strings.Fields(target), "")
 		lower := strings.ToLower(target)
 		switch {
@@ -106,6 +124,37 @@ func ParseUnsubscribe(listUnsubscribe, listUnsubscribePost string) *Unsubscribe 
 		return nil
 	}
 	return result
+}
+
+// unsubscribeTargets splits a List-Unsubscribe value into its URLs. RFC 2369
+// encloses each URL in angle brackets and separates them with commas, which
+// a URL may carry too (`?ids=1,2`), so the brackets bound each URL and text
+// between them is ignored. A value with no brackets at all is split on
+// commas, as before.
+func unsubscribeTargets(value string) []string {
+	var targets []string
+	rest := value
+	for {
+		open := strings.IndexByte(rest, '<')
+		if open < 0 {
+			break
+		}
+		closing := strings.IndexByte(rest[open+1:], '>')
+		if closing < 0 {
+			break
+		}
+		targets = append(targets, rest[open+1:open+1+closing])
+		rest = rest[open+1+closing+1:]
+	}
+	if len(targets) > 0 {
+		return targets
+	}
+	for part := range strings.SplitSeq(value, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			targets = append(targets, part)
+		}
+	}
+	return targets
 }
 
 // UnsubscribeResult reports what an unsubscribe did.

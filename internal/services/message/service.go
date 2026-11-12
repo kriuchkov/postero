@@ -3,7 +3,10 @@ package message
 import (
 	"context"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/go-faster/errors"
 
 	coreerrors "github.com/kriuchkov/postero/internal/core/errors"
 	"github.com/kriuchkov/postero/internal/core/models"
@@ -17,6 +20,19 @@ type Service struct {
 	imapFactory func(accountID string) (ports.IMAPRepository, error)
 	unsubscribe ports.UnsubscribeClient
 	crypto      ports.MessageCrypto
+
+	// trashLocks serialises one account's server trash moves (account ID →
+	// *sync.Mutex): a burst of deletes opens one connection after another,
+	// not all at once, which a server may refuse.
+	trashLocks sync.Map
+	// connectRetry are the waits before each new attempt to reach a server
+	// that could not be reached; nil means defaultConnectRetry.
+	connectRetry []time.Duration
+}
+
+// defaultConnectRetry: two more attempts, 1s and 3s after the failed one.
+func defaultConnectRetry() []time.Duration {
+	return []time.Duration{time.Second, 3 * time.Second}
 }
 
 func NewService(repository ports.MessageRepository) *Service {
@@ -338,6 +354,10 @@ func (s *Service) ToggleDelete(ctx context.Context, id string) (*models.Message,
 		return nil, coreerrors.MessageNotFound(id)
 	}
 	msg.IsDeleted = !msg.IsDeleted
+	if !msg.IsDeleted {
+		// Restored here: a server move still waiting is off.
+		msg.Meta.TrashPending = false
+	}
 	if err := s.repository.Save(ctx, msg); err != nil {
 		return nil, err
 	}
@@ -347,7 +367,8 @@ func (s *Service) ToggleDelete(ctx context.Context, id string) (*models.Message,
 // PushTrashMove propagates a locally trashed message to the IMAP server and
 // records its new server location. It no-ops (without error) when the message
 // is no longer trashed — e.g. the user undid the delete before the push ran —
-// or when it has no server copy to move.
+// or when it has no server copy to move. A move that fails marks the message
+// TrashPending, and the next sync of its account moves it (syncer).
 func (s *Service) PushTrashMove(ctx context.Context, id string) (*models.Message, error) {
 	msg, err := s.repository.GetByID(ctx, id)
 	if err != nil {
@@ -361,20 +382,42 @@ func (s *Service) PushTrashMove(ctx context.Context, id string) (*models.Message
 	}
 	trash, err := s.moveToServerTrash(ctx, msg)
 	if err != nil {
+		s.markTrashPending(ctx, id)
 		return nil, err
 	}
 	if trash == "" {
 		return cloneMessage(msg), nil
 	}
-	msg.Mailbox = trash
+	// The move took a round-trip (or several); read the message again so an
+	// undo made meanwhile is not overwritten with the copy read above.
+	current, err := s.repository.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if current == nil {
+		return nil, coreerrors.MessageNotFound(id)
+	}
+	current.Mailbox = trash
 	// The server assigned the message a new UID in the trash mailbox (unknown
 	// without COPYUID tracking); clear ours so later server operations never
 	// address the old mailbox with a stale UID.
-	msg.UID = 0
-	if err := s.repository.Save(ctx, msg); err != nil {
+	current.UID = 0
+	current.Meta.TrashPending = false
+	if err := s.repository.Save(ctx, current); err != nil {
 		return nil, err
 	}
-	return cloneMessage(msg), nil
+	return cloneMessage(current), nil
+}
+
+// markTrashPending leaves a failed move to the next sync, if the message is
+// still trashed. It is best effort: the move's error is what gets reported.
+func (s *Service) markTrashPending(ctx context.Context, id string) {
+	msg, err := s.repository.GetByID(ctx, id)
+	if err != nil || msg == nil || !msg.IsDeleted || msg.Meta.TrashPending {
+		return
+	}
+	msg.Meta.TrashPending = true
+	_ = s.repository.Save(ctx, msg)
 }
 
 // moveToServerTrash pushes a trash move to the owning account's IMAP server and
@@ -385,7 +428,11 @@ func (s *Service) moveToServerTrash(ctx context.Context, msg *models.Message) (s
 	if s.imapFactory == nil || msg.UID == 0 || strings.TrimSpace(msg.Mailbox) == "" {
 		return "", nil
 	}
-	imapRepo, err := s.imapFactory(msg.AccountID)
+	lock := s.trashLock(msg.AccountID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	imapRepo, err := s.connectIMAP(ctx, msg.AccountID)
 	if err != nil {
 		return "", err
 	}
@@ -399,6 +446,37 @@ func (s *Service) moveToServerTrash(ctx context.Context, msg *models.Message) (s
 		return "", err
 	}
 	return trash, nil
+}
+
+// trashLock is the lock of one account's server trash moves.
+func (s *Service) trashLock(accountID string) *sync.Mutex {
+	value, _ := s.trashLocks.LoadOrStore(accountID, &sync.Mutex{})
+	lock, _ := value.(*sync.Mutex)
+	return lock
+}
+
+// connectIMAP opens the account's IMAP session. A server that cannot be
+// reached at all (refused, timed out) is tried again after each
+// connectRetry wait: nothing happened there, so a retry is safe. Any other
+// failure (a wrong password) is returned at once.
+func (s *Service) connectIMAP(ctx context.Context, accountID string) (ports.IMAPRepository, error) {
+	waits := s.connectRetry
+	if waits == nil {
+		waits = defaultConnectRetry()
+	}
+	for attempt := 0; ; attempt++ {
+		repo, err := s.imapFactory(accountID)
+		if err == nil || !errors.Is(err, coreerrors.ErrConnectionFailed) || attempt >= len(waits) {
+			return repo, err
+		}
+		timer := time.NewTimer(waits[attempt])
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, err
+		case <-timer.C:
+		}
+	}
 }
 
 // ArchiveMessage removes a message from inbox and marks it as archived.

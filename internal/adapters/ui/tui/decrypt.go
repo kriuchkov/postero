@@ -51,12 +51,12 @@ func (m Model) handleDecrypted(msg decryptedMsg) Model {
 			notice += " (!) Signature: " + status.SignatureError + "."
 		}
 	}
-	doc := m.getFilteredDocument(msg.message)
-	doc.Blocks = append([]maildoc.Block{{
+	body := m.getFilteredDocument(msg.message)
+	doc := &maildoc.Document{Stats: body.Stats, Blocks: append([]maildoc.Block{{
 		Kind:    maildoc.BlockParagraph,
 		Inlines: []maildoc.Inline{{Kind: maildoc.InlineText, Text: notice, Style: maildoc.Muted}},
-	}}, doc.Blocks...)
-	m.preview = &attachmentPreview{messageID: msg.id, name: "decrypted", doc: doc}
+	}}, body.Blocks...)}
+	m.preview = &attachmentPreview{messageID: msg.id, name: "decrypted", doc: doc, body: body}
 	m.syncContentViewport(true)
 	m.setStatus("Decrypted")
 	return m

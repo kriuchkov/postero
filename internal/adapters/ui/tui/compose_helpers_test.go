@@ -2,8 +2,10 @@ package tui
 
 import (
 	"context"
+	"strings"
 	"testing"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -12,18 +14,32 @@ import (
 
 func TestComposeAccountLabelFallsBackToSender(t *testing.T) {
 	m := testModel()
+	m.state = stateCompose
+	m.width, m.height = 120, 30
 	m.activeDraft = &models.Message{AccountID: "", From: "", Subject: "Hello"}
 	m.defaultAcctID = "work"
 
-	assert.Equal(t, "work <work@example.com>", m.composeAccountLabel())
+	header := ansi.Strip(composeHeader(m, m.width))
+	assert.Contains(t, strings.SplitN(header, "\n", 2)[0], "from work <work@example.com> ▾",
+		"the header's account selector falls back to the default account and its sender")
 }
 
 func TestSelectedMessageReturnsFalseWithoutValidSelection(t *testing.T) {
 	m := testModel()
-	m.state = stateSidebar
+	m.state = stateList
 
+	m.listCursor = len(m.messages)
 	_, ok := m.selectedMessage()
-	assert.False(t, ok)
+	assert.False(t, ok, "cursor out of range")
+
+	m.listCursor = -1
+	_, ok = m.selectedMessage()
+	assert.False(t, ok, "negative cursor")
+
+	m.messages = nil
+	m.listCursor = 0
+	_, ok = m.selectedMessage()
+	assert.False(t, ok, "empty list")
 }
 
 func TestTrimRecipientsDropsEmptyValues(t *testing.T) {

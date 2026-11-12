@@ -20,7 +20,7 @@ func visibleLines(out string) []string {
 	return strings.Split(ansi.Strip(out), "\n")
 }
 
-// TestReaderDrawsQuotesListsAndPre guards the block layout: quote bars per
+// TestReaderDrawsQuotesListsAndPre guards the block layout: a `> ` mark per
 // nesting level, list markers with hanging indents, and preformatted text kept.
 func TestReaderDrawsQuotesListsAndPre(t *testing.T) {
 	out := renderHTMLBody(`<p>Sure.</p><blockquote><p>Can we meet?</p><blockquote>Send the contract</blockquote></blockquote>
@@ -29,8 +29,8 @@ func TestReaderDrawsQuotesListsAndPre(t *testing.T) {
   c</pre>`, 30, false)
 	lines := visibleLines(out)
 
-	assert.Contains(t, lines, "│ Can we meet?")
-	assert.Contains(t, lines, "│ │ Send the contract")
+	assert.Contains(t, lines, "> Can we meet?")
+	assert.Contains(t, lines, "> > Send the contract")
 	assert.Contains(t, lines, "1. long item long item long")
 	assert.Contains(t, lines, "   item long item long item", "a wrapped item hangs under its text")
 	assert.Contains(t, lines, "2. two")
@@ -72,20 +72,20 @@ func TestReaderDrawsButtonsAndSmallPrint(t *testing.T) {
 func TestReaderSaysWhatWasRemoved(t *testing.T) {
 	out := ansi.Strip(renderHTMLBody(`<div style="display:none">pre</div><img src="https://t/p.gif" width="1">
 <img src="https://cdn/a.png" alt="A"><img src="cid:x"><p>Body</p>`, 200, false))
-	first := strings.Split(out, "\n")[0]
+	first, _, _ := strings.Cut(out, "\n")
 	assert.Equal(t, "1 remote images not loaded · 1 embedded images (B to view) · 1 tracking pixels removed · 1 hidden blocks removed", first)
 }
 
 // TestReaderLinesAreSelfContained guards balanceLines: a bold span or link that
 // wraps is closed at the end of each line and reopened on the next, so a quote
-// bar prefixed to a line cannot pick up — or cut off — the body's styling.
+// mark prefixed to a line cannot pick up — or cut off — the body's styling.
 func TestReaderLinesAreSelfContained(t *testing.T) {
 	out := renderHTMLBody(`<blockquote><b><a href="https://ex.example/`+strings.Repeat("p", 20)+`">`+
 		strings.Repeat("слово ", 20)+`</a></b></blockquote>`, 30, false)
 
 	quoted := 0
 	for i, line := range strings.Split(out, "\n") {
-		if !strings.HasPrefix(ansi.Strip(line), "│ ") {
+		if !strings.HasPrefix(ansi.Strip(line), "> ") {
 			continue // the link list under the body
 		}
 		quoted++
@@ -129,7 +129,7 @@ func TestLinkPanelOpensAndCopiesLinks(t *testing.T) {
 	m = updateModel(t, m, keyRune('L'))
 	require.True(t, m.linkPanelActive)
 	panel := ansi.Strip(m.View())
-	assert.Contains(t, panel, "Links (2)")
+	assert.Regexp(t, `LINKS +2 `, panel)
 	assert.Contains(t, panel, "promo.example (!)")
 	assert.Contains(t, panel, "https://clicks.tracker.example/c/1", "the selected link's full URL is shown before opening")
 	assert.Contains(t, panel, "(!) the link text names a different site")

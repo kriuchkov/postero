@@ -32,6 +32,9 @@ type MessageMeta struct {
 	SendAt       time.Time `json:"send_at,omitzero"`
 	SendAttempts int       `json:"send_attempts,omitempty"`
 	SendError    string    `json:"send_error,omitempty"`
+	// TrashPending marks a message trashed here whose move to the server's
+	// trash failed; the next sync of its account moves it.
+	TrashPending bool `json:"trash_pending,omitempty"`
 }
 
 // Clone returns a deep copy.

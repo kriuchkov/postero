@@ -2,6 +2,7 @@ package message
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/go-faster/errors"
@@ -10,10 +11,10 @@ import (
 	"github.com/kriuchkov/postero/internal/core/models"
 )
 
-// Unsubscribe leaves the mailing list a message came from. It prefers a
-// one-click POST, falls back to the list's unsubscribe address, and never
-// visits a web page itself: for a list that offers only one, the URL comes
-// back for the user to open knowingly.
+// Unsubscribe leaves the mailing list a message came from, the safest way
+// the list offers (models.Unsubscribe.Method): a one-click POST, else the
+// list's unsubscribe address. It never visits a web page itself: for a list
+// that offers only one, the URL comes back for the user to open knowingly.
 func (s *Service) Unsubscribe(ctx context.Context, id, from string) (models.UnsubscribeResult, error) {
 	msg, err := s.repository.GetByID(ctx, id)
 	if err != nil {
@@ -22,8 +23,34 @@ func (s *Service) Unsubscribe(ctx context.Context, id, from string) (models.Unsu
 	if msg == nil {
 		return models.UnsubscribeResult{}, coreerrors.MessageNotFound(id)
 	}
+	return s.leaveList(ctx, msg, from, msg.Meta.Unsubscribe.Method())
+}
+
+// UnsubscribeVia leaves the list by the given method, which the list must
+// offer. It is how the user picks another way after one failed (RFC 2369:
+// another URL is used only if the first one failed).
+func (s *Service) UnsubscribeVia(ctx context.Context, id, from string, method models.UnsubscribeMethod) (models.UnsubscribeResult, error) {
+	msg, err := s.repository.GetByID(ctx, id)
+	if err != nil {
+		return models.UnsubscribeResult{}, err
+	}
+	if msg == nil {
+		return models.UnsubscribeResult{}, coreerrors.MessageNotFound(id)
+	}
+	if !slices.Contains(msg.Meta.Unsubscribe.Methods(), method) {
+		return models.UnsubscribeResult{Method: method}, errors.New("the list does not offer that way to unsubscribe")
+	}
+	return s.leaveList(ctx, msg, from, method)
+}
+
+func (s *Service) leaveList(
+	ctx context.Context,
+	msg *models.Message,
+	from string,
+	method models.UnsubscribeMethod,
+) (models.UnsubscribeResult, error) {
 	target := msg.Meta.Unsubscribe
-	result := models.UnsubscribeResult{Method: target.Method()}
+	result := models.UnsubscribeResult{Method: method}
 
 	switch result.Method {
 	case models.UnsubscribeNone:

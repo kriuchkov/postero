@@ -122,6 +122,53 @@ func TestListAndSearchSkipAttachmentBlobs(t *testing.T) {
 	assert.Equal(t, []byte("payload"), full.Attachments[0].Data)
 }
 
+func TestSearchReturnsAttachmentSummaryWithoutBlobs(t *testing.T) {
+	t.Parallel()
+	repo := newTestRepository(t)
+	ctx := context.Background()
+
+	require.NoError(t, repo.Save(ctx, &models.Message{
+		ID:      "att-sum",
+		Subject: "Contract",
+		Labels:  []string{"inbox"},
+		Attachments: []*models.Attachment{
+			{Filename: "contract_v3.pdf", MimeType: "application/pdf", Size: 212 * 1024, Data: []byte("pdf bytes")},
+			{Filename: "logo.png", MimeType: "image/png", Size: 42, Data: []byte("png"), Inline: true},
+		},
+	}))
+	require.NoError(t, repo.Save(ctx, &models.Message{ID: "no-att", Subject: "Plain", Labels: []string{"inbox"}}))
+	require.NoError(t, repo.Save(ctx, &models.Message{
+		ID: "empty-att", Subject: "Cleared", Labels: []string{"inbox"}, Attachments: []*models.Attachment{},
+	}))
+
+	found, err := repo.Search(ctx, models.SearchCriteria{Labels: []string{"inbox"}, Limit: 10})
+	require.NoError(t, err)
+	byID := map[string]*models.Message{}
+	for _, msg := range found {
+		byID[msg.ID] = msg
+	}
+	require.Len(t, byID, 3)
+
+	withFiles := byID["att-sum"]
+	assert.Nil(t, withFiles.Attachments, "the metadata must never be loaded as attachments")
+	assert.Equal(t, []models.AttachmentInfo{
+		{Filename: "contract_v3.pdf", Size: 212 * 1024, MimeType: "application/pdf"},
+		{Filename: "logo.png", Size: 42, MimeType: "image/png", Inline: true},
+	}, withFiles.AttachmentSummary)
+	assert.Nil(t, byID["no-att"].AttachmentSummary)
+	assert.Nil(t, byID["empty-att"].AttachmentSummary)
+
+	// Saving a row loaded with only the summary keeps the stored blobs.
+	withFiles.Subject = "Contract (read)"
+	require.NoError(t, repo.Save(ctx, withFiles))
+	full, err := repo.GetByID(ctx, "att-sum")
+	require.NoError(t, err)
+	assert.Equal(t, "Contract (read)", full.Subject)
+	require.Len(t, full.Attachments, 2)
+	assert.Equal(t, []byte("pdf bytes"), full.Attachments[0].Data)
+	assert.Equal(t, []byte("png"), full.Attachments[1].Data)
+}
+
 func TestSaveWithNilAttachmentsKeepsStoredBlobs(t *testing.T) {
 	t.Parallel()
 	repo := newTestRepository(t)

@@ -47,7 +47,9 @@ func (s *Service) KnownAddresses(ctx context.Context, limit int) ([]string, erro
 			current = &entry{display: parsed.Address, order: order}
 			entries[key] = current
 		}
-		if parsed.Name != "" && current.display == parsed.Address {
+		// The first sighting may have been a bare address in another case
+		// ("ANNA@example.com"); a named one still replaces it.
+		if parsed.Name != "" && strings.EqualFold(current.display, parsed.Address) {
 			current.display = (&mail.Address{Name: parsed.Name, Address: parsed.Address}).String()
 		}
 		current.score += weight

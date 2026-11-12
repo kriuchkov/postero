@@ -37,6 +37,11 @@ type Message struct {
 	IsDeleted   bool          `json:"is_deleted,omitempty"`
 	Size        int64         `json:"size,omitempty"`
 	Attachments []*Attachment `json:"attachments,omitempty"`
+	// AttachmentSummary describes the attachments of a message loaded without
+	// their blobs (a list or search row): names, sizes and types only. It is
+	// read-only and never persisted. A non-nil Attachments means the blobs are
+	// loaded, so this summary must never be copied into Attachments.
+	AttachmentSummary []AttachmentInfo `json:"-"`
 	// Meta holds what the headers say beyond the envelope (threading, sender
 	// authentication, unsubscribe, invitations) and local scheduling state.
 	Meta MessageMeta `json:"meta,omitzero"`
@@ -67,6 +72,39 @@ type Attachment struct {
 	// Inline marks a part embedded in the body (an image the HTML shows)
 	// rather than a file attached to the message.
 	Inline bool `json:"inline,omitempty"`
+}
+
+// AttachmentInfo is what a list row knows about one attachment: everything
+// but its data.
+type AttachmentInfo struct {
+	Filename string
+	Size     int64
+	MimeType string
+	Inline   bool
+}
+
+// SummarizeAttachments describes attachments without their data. It returns
+// nil for no attachments.
+func SummarizeAttachments(attachments []*Attachment) []AttachmentInfo {
+	if len(attachments) == 0 {
+		return nil
+	}
+	out := make([]AttachmentInfo, 0, len(attachments))
+	for _, attachment := range attachments {
+		if attachment == nil {
+			continue
+		}
+		out = append(out, AttachmentInfo{
+			Filename: attachment.Filename,
+			Size:     attachment.Size,
+			MimeType: attachment.MimeType,
+			Inline:   attachment.Inline,
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // Account represents an email account configuration

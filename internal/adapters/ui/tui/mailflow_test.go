@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -86,6 +87,65 @@ func TestUnsubscribeFromAWebOnlyListOpensTheBrowserOnlyWhenAsked(t *testing.T) {
 	assert.Empty(t, service.unsubscribeCalls, "Postero itself sends nothing for a web-only list")
 }
 
+func TestFailedOneClickOffersTheListsOtherWays(t *testing.T) {
+	target := &models.Unsubscribe{HTTPS: "https://list.example/u", Mailto: "mailto:leave@list.example", OneClick: true}
+	service := &messageServiceStub{
+		inbox:                []*models.Message{listMessage(models.MessageMeta{Unsubscribe: target})},
+		unsubscribe:          models.UnsubscribeResult{Method: models.UnsubscribeOneClick, Target: "https://list.example/u"},
+		unsubscribeErr:       errors.New("list.example answered 404 Not Found"),
+		unsubscribeViaTarget: "leave@list.example",
+	}
+	var opened string
+	orig := openExternal
+	openExternal = func(target string) error { opened = target; return nil }
+	t.Cleanup(func() { openExternal = orig })
+
+	m := readerWith(service)
+	m = updateModel(t, m, keyRune('X'))
+	m, cmd := updateModelWithCmd(t, m, keyRune('y'))
+	m = runCmd(t, m, cmd)
+
+	require.NotNil(t, m.choice, "the failure opens the other ways instead of a dead end")
+	screen := ansi.Strip(m.View())
+	assert.Contains(t, screen, "The one-click request failed: list.example answered 404 Not Found.")
+	assert.Contains(t, screen, "send an unsubscribe mail to leave@list.example from me@example.com")
+	assert.Contains(t, screen, "open the page in the browser")
+	assert.Contains(t, screen, "tells the sender this address reads its", "the page's cost is said before it is opened")
+	assertNoHorizontalOverflow(t, "unsubscribe fallback", m.View(), m.width)
+	assert.Equal(t, []models.UnsubscribeMethod{models.UnsubscribeOneClick}, service.unsubscribeVia, "nothing else was sent on its own")
+	assert.Empty(t, opened)
+
+	m, cmd = updateModelWithCmd(t, m, keyRune('m'))
+	assert.Nil(t, m.choice)
+	m = runCmd(t, m, cmd)
+	assert.Equal(t, []models.UnsubscribeMethod{models.UnsubscribeOneClick, models.UnsubscribeMail}, service.unsubscribeVia)
+	assert.Equal(t, "Unsubscribe mail sent to leave@list.example", m.statusMessage)
+
+	// The page instead of the mail.
+	m = updateModel(t, m, keyRune('X'))
+	m, cmd = updateModelWithCmd(t, m, keyRune('y'))
+	m = runCmd(t, m, cmd)
+	require.NotNil(t, m.choice)
+	_, cmd = updateModelWithCmd(t, m, keyRune('o'))
+	require.NotNil(t, cmd)
+	cmd()
+	assert.Equal(t, "https://list.example/u", opened)
+}
+
+func TestFailedOneClickWithNoOtherWayReportsTheError(t *testing.T) {
+	// A list whose only https URL is one-click still has its page to open, so
+	// a list without one at all cannot fail a one-click request; the error
+	// path is for a message that is gone.
+	service := &messageServiceStub{
+		unsubscribe:    models.UnsubscribeResult{Method: models.UnsubscribeOneClick},
+		unsubscribeErr: errors.New("list.example answered 500 Internal Server Error"),
+	}
+	m := testModelWithService(service)
+	m, _ = m.handleUnsubscribed(unsubscribedMsg{id: "gone", result: service.unsubscribe, err: service.unsubscribeErr})
+	assert.Nil(t, m.choice)
+	assert.Equal(t, "Unsubscribe failed: list.example answered 500 Internal Server Error", m.statusMessage)
+}
+
 func TestSnoozeHidesTheMessageAndUndoBringsItBack(t *testing.T) {
 	service := &messageServiceStub{inbox: []*models.Message{listMessage(models.MessageMeta{}), {ID: "other", Subject: "Other", Labels: []string{"inbox"}}}}
 	m := readerWith(service)
@@ -126,7 +186,7 @@ func TestAnswerInvitation(t *testing.T) {
 	}})
 	service := &messageServiceStub{inbox: []*models.Message{invite}}
 	m := readerWith(service)
-	assert.Contains(t, ansi.Strip(m.View()), "Event:  Planning · Fri 25 Sep 2026 10:00")
+	assert.Contains(t, ansi.Strip(m.View()), "event  Planning · Fri 25 Sep 2026 10:00")
 	rows := readerMetaRows(invite, time.Now())
 	require.NotEmpty(t, rows)
 	assert.Equal(t, "Planning · Fri 25 Sep 2026 10:00 · I to answer", rows[len(rows)-1].value)
@@ -305,7 +365,7 @@ func TestTextAttachmentPreviewAndBack(t *testing.T) {
 	m = updateModel(t, m, keyRune('v'))
 	require.True(t, m.attachmentPanelActive)
 	panel := ansi.Strip(m.View())
-	assert.Contains(t, panel, "Attachments (2)", "images shown in the body are not listed")
+	assert.Regexp(t, `FILES +2 `, panel, "images shown in the body are not listed")
 	assert.Contains(t, panel, "save only")
 
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnter})
@@ -332,7 +392,7 @@ func TestDecryptShowsPlaintextOnlyWhileReading(t *testing.T) {
 	opened.Meta.Crypto = &models.CryptoStatus{Kind: models.CryptoPGP, Encrypted: true, Decrypted: true, Signed: true, SignatureValid: true, Signer: "Ivan"}
 	service := &messageServiceStub{inbox: []*models.Message{encrypted, {ID: "other", Subject: "Other", Labels: []string{"inbox"}}}, decrypted: opened}
 	m := readerWith(service)
-	assert.Contains(t, ansi.Strip(m.View()), "Crypto: PGP encrypted — D decrypts")
+	assert.Contains(t, ansi.Strip(m.View()), "crypto  PGP encrypted — D decrypts")
 
 	m, cmd := updateModelWithCmd(t, m, keyRune('D'))
 	m = runCmd(t, m, cmd)
@@ -352,11 +412,11 @@ func TestReaderHeaderSaysWhoVouchesForTheSender(t *testing.T) {
 	phish := listMessage(models.MessageMeta{Auth: &models.AuthResults{DMARC: "fail", DKIM: "fail", SPF: "fail"}})
 	phish.From = "PayPal <service@paypal.com>"
 	m := readerWith(&messageServiceStub{inbox: []*models.Message{phish}})
-	assert.Contains(t, ansi.Strip(m.View()), "Sender: (!) DMARC failed")
+	assert.Contains(t, ansi.Strip(m.View()), "sender  (!) DMARC failed")
 
 	good := listMessage(models.MessageMeta{Auth: &models.AuthResults{DKIM: "pass", DKIMDomain: "shop.example"}})
 	m = readerWith(&messageServiceStub{inbox: []*models.Message{good}})
-	assert.Contains(t, ansi.Strip(m.View()), "Sender: verified: DKIM shop.example")
+	assert.Contains(t, ansi.Strip(m.View()), "sender  ✓ verified: DKIM shop.example")
 	assertNoHorizontalOverflow(t, "reader header", m.View(), m.width)
 }
 

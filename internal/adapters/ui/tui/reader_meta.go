@@ -38,7 +38,7 @@ func readerMetaRows(msg *models.Message, now time.Time) []metaRow {
 	if row, ok := cryptoRow(msg.Meta.Crypto); ok {
 		rows = append(rows, row)
 	}
-	if row, ok := listRow(msg); ok {
+	if row, ok := mailingListRow(msg); ok {
 		rows = append(rows, row)
 	}
 	if row, ok := eventRow(msg.Meta.Calendar); ok {
@@ -72,7 +72,8 @@ func senderRow(msg *models.Message) (metaRow, bool) {
 	return metaRow{label: "Sender", value: value, tone: toneQuiet}, true
 }
 
-func listRow(msg *models.Message) (metaRow, bool) {
+// mailingListRow is the reader row of a mailing list mail: how X leaves it.
+func mailingListRow(msg *models.Message) (metaRow, bool) {
 	if models.HasLabel(msg.Labels, models.UnsubscribedLabel) {
 		return metaRow{label: "List", value: "unsubscribed", tone: toneQuiet}, true
 	}
@@ -93,7 +94,7 @@ func eventRow(event *models.CalendarEvent) (metaRow, bool) {
 		return metaRow{}, false
 	}
 	parts := []string{event.Summary}
-	if when := eventTime(event); when != "" {
+	if when := eventWhen(event, nil, true); when != "" {
 		parts = append(parts, when)
 	}
 	if event.Location != "" {
@@ -108,24 +109,6 @@ func eventRow(event *models.CalendarEvent) (metaRow, bool) {
 		parts = append(parts, "I to answer")
 	}
 	return metaRow{label: "Event", value: strings.Join(parts, " · ")}, true
-}
-
-func eventTime(event *models.CalendarEvent) string {
-	if event.Start.IsZero() {
-		return ""
-	}
-	if event.AllDay {
-		return event.Start.Format("Mon 02 Jan 2006")
-	}
-	when := event.Start.Format("Mon 02 Jan 2006 15:04")
-	if !event.End.IsZero() {
-		if event.End.YearDay() == event.Start.YearDay() && event.End.Year() == event.Start.Year() {
-			when += "–" + event.End.Format("15:04")
-		} else {
-			when += " – " + event.End.Format("Mon 02 Jan 15:04")
-		}
-	}
-	return when
 }
 
 func outboxRow(msg *models.Message, now time.Time) metaRow {

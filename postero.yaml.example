@@ -113,6 +113,29 @@ tui:
   # Spinner frame interval for loading indicators, in milliseconds.
   loading_tick_ms: 120
 
+theme:
+  name: dark
+  # Colours are optional. Leave them unset to get the built-in palette, which
+  # also carries ANSI-256 and ANSI-16 fallbacks for terminals without true
+  # colour. A value set here is used as is (hex "#rrggbb" or an ANSI index),
+  # except the colours older versions wrote by default (primary #FF00FF,
+  # secondary #00FFFF, text #F6F6F6, sub_text #B8B8B8, highlight #FFFFFF,
+  # faint #4A4A4A, any case): those count as unset.
+  # The values below are the defaults.
+  # text: "#cdd6f4"        # main text, subjects
+  # sub_text: "#9399b2"    # dates, previews, key names
+  # faint: "#45475a"       # lines and frames only
+  # surface: "#232636"     # background of the selected row
+  # highlight: "#f9e2af"   # accent: selection bar, active tab, agent marker
+  # primary: "#89b4fa"     # unread marker, link footnotes
+  # secondary: "#45475a"   # kept for compatibility; no role
+  # ok: "#a6e3a1"          # sent, valid signature, synced
+  # danger: "#f38ba8"      # errors, spam, misleading links
+  # snooze: "#fab387"      # snoozed, waiting in the outbox
+  # tag: "#cba6f7"         # #labels
+  # One colour per account in config order; the list repeats after the end.
+  # accounts: ["#94e2d5", "#f5c2e7"]
+
 ai:
   default_compose_template: "compose-default"
   default_reply_template: "reply-default"

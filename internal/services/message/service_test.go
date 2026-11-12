@@ -6,7 +6,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -688,9 +692,10 @@ func TestToggleDeleteNeverTouchesTheServer(t *testing.T) {
 func TestPushTrashMoveMovesOnServer(t *testing.T) {
 	repo := mocks.NewMockMessageRepository(t)
 	msg := &models.Message{ID: "m1", AccountID: "work", UID: 42, Mailbox: "INBOX", IsDeleted: true}
-	repo.On("GetByID", context.Background(), "m1").Return(msg, nil).Once()
+	// Read before the move and again after it.
+	repo.On("GetByID", context.Background(), "m1").Return(msg, nil).Twice()
 	repo.On("Save", context.Background(), mock.MatchedBy(func(m *models.Message) bool {
-		return m.IsDeleted && m.Mailbox == "Deleted Items" && m.UID == 0
+		return m.IsDeleted && m.Mailbox == "Deleted Items" && m.UID == 0 && !m.Meta.TrashPending
 	})).Return(nil).Once()
 
 	imap := &imapStub{trashName: "Deleted Items"}
@@ -705,18 +710,189 @@ func TestPushTrashMoveMovesOnServer(t *testing.T) {
 }
 
 // TestPushTrashMoveSurfacesServerFailure: a failed server move must surface as
-// an error with no local Save, so the caller can report it honestly.
+// an error, so the caller can report it honestly; the message keeps its
+// server location and is marked for the next sync to move.
 func TestPushTrashMoveSurfacesServerFailure(t *testing.T) {
 	repo := mocks.NewMockMessageRepository(t)
 	msg := &models.Message{ID: "m1", AccountID: "work", UID: 42, Mailbox: "INBOX", IsDeleted: true}
-	repo.On("GetByID", context.Background(), "m1").Return(msg, nil).Once()
+	repo.On("GetByID", context.Background(), "m1").Return(msg, nil).Twice()
+	repo.On("Save", context.Background(), mock.MatchedBy(func(m *models.Message) bool {
+		return m.IsDeleted && m.Meta.TrashPending && m.Mailbox == "INBOX" && m.UID == 42
+	})).Return(nil).Once()
 
 	imap := &imapStub{moveErr: errors.New("server unavailable")}
 	svc := NewServiceWithTransports(repo, nil, imapFactoryFor(imap))
 
 	_, err := svc.PushTrashMove(context.Background(), "m1")
 	require.ErrorContains(t, err, "server unavailable")
-	repo.AssertNotCalled(t, "Save", mock.Anything, mock.Anything)
+}
+
+// unreachableFactory fails to connect failures times, then hands out stub.
+func unreachableFactory(failures int, stub *imapStub, calls *int) func(string) (ports.IMAPRepository, error) {
+	return func(string) (ports.IMAPRepository, error) {
+		*calls++
+		if *calls <= failures {
+			return nil, coreerrors.ConnectionFailed("imap.example:993", syscall.ECONNREFUSED)
+		}
+		return stub, nil
+	}
+}
+
+// TestPushTrashMoveRetriesAnUnreachableServer: a refused connection (a server
+// shrugging off a burst) is tried again; nothing happened there yet.
+func TestPushTrashMoveRetriesAnUnreachableServer(t *testing.T) {
+	repo := newMemRepo(&models.Message{ID: "m1", AccountID: "work", UID: 42, Mailbox: "INBOX", IsDeleted: true})
+	imap, calls := &imapStub{}, 0
+	svc := NewServiceWithTransports(repo, nil, unreachableFactory(2, imap, &calls))
+	svc.connectRetry = []time.Duration{0, 0}
+
+	_, err := svc.PushTrashMove(context.Background(), "m1")
+	require.NoError(t, err)
+	assert.Equal(t, 3, calls, "two refusals, then the third attempt connects")
+	assert.Equal(t, []string{"INBOX/42"}, imap.moved)
+	assert.Equal(t, "Trash", repo.messages["m1"].Mailbox)
+	assert.False(t, repo.messages["m1"].Meta.TrashPending)
+}
+
+// TestPushTrashMoveLeavesAnUnreachableServerToTheNextSync: once the retries
+// run out, the error names the server and the message waits for the sync.
+func TestPushTrashMoveLeavesAnUnreachableServerToTheNextSync(t *testing.T) {
+	repo := newMemRepo(&models.Message{ID: "m1", AccountID: "work", UID: 42, Mailbox: "INBOX", IsDeleted: true})
+	imap, calls := &imapStub{}, 0
+	svc := NewServiceWithTransports(repo, nil, unreachableFactory(100, imap, &calls))
+	svc.connectRetry = []time.Duration{0, 0}
+
+	_, err := svc.PushTrashMove(context.Background(), "m1")
+	require.ErrorIs(t, err, coreerrors.ErrConnectionFailed)
+	assert.Equal(t, "can't reach imap.example:993: connection refused", err.Error())
+	assert.Equal(t, 3, calls, "the first attempt and two retries")
+	assert.Empty(t, imap.moved)
+	pending := repo.messages["m1"]
+	assert.True(t, pending.IsDeleted && pending.Meta.TrashPending)
+	assert.Equal(t, "INBOX", pending.Mailbox)
+	assert.Equal(t, uint32(42), pending.UID)
+}
+
+// TestPushTrashMoveDoesNotRetryOtherFailures: a wrong password is not
+// knocked on again.
+func TestPushTrashMoveDoesNotRetryOtherFailures(t *testing.T) {
+	repo := newMemRepo(&models.Message{ID: "m1", AccountID: "work", UID: 42, Mailbox: "INBOX", IsDeleted: true})
+	calls := 0
+	svc := NewServiceWithTransports(repo, nil, func(string) (ports.IMAPRepository, error) {
+		calls++
+		return nil, errors.New("login imap: authentication failed")
+	})
+	svc.connectRetry = []time.Duration{0, 0}
+
+	_, err := svc.PushTrashMove(context.Background(), "m1")
+	require.Error(t, err)
+	assert.Equal(t, 1, calls)
+	assert.True(t, repo.messages["m1"].Meta.TrashPending)
+}
+
+// lockedRepo makes memRepo safe for the concurrent pushes below.
+type lockedRepo struct {
+	*memRepo
+
+	mu sync.Mutex
+}
+
+func (r *lockedRepo) GetByID(ctx context.Context, id string) (*models.Message, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.memRepo.GetByID(ctx, id)
+}
+
+func (r *lockedRepo) Save(ctx context.Context, msg *models.Message) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.memRepo.Save(ctx, msg)
+}
+
+// sessionIMAP counts open sessions across all its copies.
+type sessionIMAP struct {
+	imapStub
+
+	open, peak *int32
+}
+
+func (s *sessionIMAP) MoveToTrash(context.Context, string, uint32) (string, error) {
+	time.Sleep(2 * time.Millisecond)
+	return "Trash", nil
+}
+
+func (s *sessionIMAP) Disconnect(context.Context) error {
+	atomic.AddInt32(s.open, -1)
+	return nil
+}
+
+// TestPushTrashMoveOpensOneSessionPerAccountAtATime: a burst of deletes (5d,
+// or d held down) must not open a connection per message at once.
+func TestPushTrashMoveOpensOneSessionPerAccountAtATime(t *testing.T) {
+	var messages []*models.Message
+	for i := range 5 {
+		messages = append(
+			messages,
+			&models.Message{ID: fmt.Sprintf("m%d", i), AccountID: "work", UID: uint32(40 + i), Mailbox: "INBOX", IsDeleted: true},
+		)
+	}
+	repo := &lockedRepo{memRepo: newMemRepo(messages...)}
+	var open, peak int32
+	svc := NewServiceWithTransports(repo, nil, func(string) (ports.IMAPRepository, error) {
+		now := atomic.AddInt32(&open, 1)
+		for {
+			seen := atomic.LoadInt32(&peak)
+			if now <= seen || atomic.CompareAndSwapInt32(&peak, seen, now) {
+				break
+			}
+		}
+		return &sessionIMAP{open: &open, peak: &peak}, nil
+	})
+
+	var wg sync.WaitGroup
+	for _, msg := range messages {
+		wg.Go(func() {
+			_, err := svc.PushTrashMove(context.Background(), msg.ID)
+			assert.NoError(t, err)
+		})
+	}
+	wg.Wait()
+	assert.Equal(t, int32(1), atomic.LoadInt32(&peak), "one session at a time for one account")
+	for _, msg := range messages {
+		assert.Equal(t, "Trash", repo.messages[msg.ID].Mailbox)
+	}
+}
+
+// TestPushTrashMoveKeepsAnUndoMadeDuringTheMove: the message is read again
+// after the round-trip, so an undo made meanwhile is not overwritten.
+func TestPushTrashMoveKeepsAnUndoMadeDuringTheMove(t *testing.T) {
+	repo := newMemRepo(&models.Message{ID: "m1", AccountID: "work", UID: 42, Mailbox: "INBOX", IsDeleted: true, Labels: []string{"inbox"}})
+	svc := NewServiceWithTransports(repo, nil, func(string) (ports.IMAPRepository, error) {
+		// The user presses u while the connection opens.
+		restored := cloneMessage(repo.messages["m1"])
+		restored.IsDeleted = false
+		repo.messages["m1"] = restored
+		return &imapStub{}, nil
+	})
+
+	_, err := svc.PushTrashMove(context.Background(), "m1")
+	require.NoError(t, err)
+	assert.False(t, repo.messages["m1"].IsDeleted, "the undo stands")
+	assert.Equal(t, "Trash", repo.messages["m1"].Mailbox, "and the record says where the server copy went")
+}
+
+// TestToggleDeleteRestoreCancelsAPendingMove: restoring a message here drops
+// the server move it was still owed.
+func TestToggleDeleteRestoreCancelsAPendingMove(t *testing.T) {
+	pending := &models.Message{ID: "m1", AccountID: "work", UID: 42, Mailbox: "INBOX", IsDeleted: true}
+	pending.Meta.TrashPending = true
+	repo := newMemRepo(pending)
+	svc := NewService(repo)
+
+	restored, err := svc.ToggleDelete(context.Background(), "m1")
+	require.NoError(t, err)
+	assert.False(t, restored.IsDeleted)
+	assert.False(t, repo.messages["m1"].Meta.TrashPending)
 }
 
 // TestPushTrashMoveSkipsWhenNothingToMove: the push no-ops for messages that

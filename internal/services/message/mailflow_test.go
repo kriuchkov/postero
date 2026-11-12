@@ -72,11 +72,14 @@ func (s *failingSMTP) Send(context.Context, *models.Message) error {
 	return errors.New("connection refused")
 }
 
-type oneClickStub struct{ urls []string }
+type oneClickStub struct {
+	urls []string
+	err  error
+}
 
 func (s *oneClickStub) OneClick(_ context.Context, url string) error {
 	s.urls = append(s.urls, url)
-	return nil
+	return s.err
 }
 
 func serviceWith(repo *memRepo, smtp ports.SMTPRepository) *Service {
@@ -128,6 +131,46 @@ func TestUnsubscribePicksTheSafestMethod(t *testing.T) {
 
 	_, err = svc.Unsubscribe(ctx, "none", "me@work.example")
 	assert.Error(t, err)
+}
+
+func TestUnsubscribeViaAnotherWayAfterOneClickFails(t *testing.T) {
+	list := func(id string, target *models.Unsubscribe) *models.Message {
+		return &models.Message{
+			ID:        id,
+			AccountID: "work",
+			From:      "News <news@list.example>",
+			Labels:    []string{"inbox"},
+			Meta:      models.MessageMeta{Unsubscribe: target},
+		}
+	}
+	repo := newMemRepo(
+		list("both", &models.Unsubscribe{HTTPS: "https://list.example/u", Mailto: "mailto:leave@list.example", OneClick: true}),
+		list("web-only", &models.Unsubscribe{HTTPS: "https://list.example/page"}),
+	)
+	smtp := &smtpStub{}
+	oneClick := &oneClickStub{err: errors.New("list.example answered 404 Not Found")}
+	svc := serviceWith(repo, smtp).WithUnsubscribeClient(oneClick)
+	ctx := context.Background()
+
+	_, err := svc.Unsubscribe(ctx, "both", "me@work.example")
+	require.Error(t, err)
+	assert.NotContains(t, repo.messages["both"].Labels, "unsubscribed", "a failed request leaves no mark")
+	assert.Empty(t, smtp.sent, "nothing else is sent without the user picking it")
+	assert.Equal(t, []models.UnsubscribeMethod{models.UnsubscribeOneClick, models.UnsubscribeMail, models.UnsubscribeWeb},
+		repo.messages["both"].Meta.Unsubscribe.Methods())
+
+	result, err := svc.UnsubscribeVia(ctx, "both", "me@work.example", models.UnsubscribeMail)
+	require.NoError(t, err)
+	assert.Equal(t, models.UnsubscribeMail, result.Method)
+	assert.Equal(t, "leave@list.example", result.Target)
+	require.Len(t, smtp.sent, 1)
+	assert.Contains(t, repo.messages["both"].Labels, "unsubscribed")
+
+	_, err = svc.UnsubscribeVia(ctx, "web-only", "me@work.example", models.UnsubscribeMail)
+	require.Error(t, err, "a way the list does not offer is refused")
+	_, err = svc.UnsubscribeVia(ctx, "web-only", "me@work.example", models.UnsubscribeOneClick)
+	require.Error(t, err)
+	assert.Len(t, oneClick.urls, 1, "only the first, failed request was posted")
 }
 
 func TestOutboxQueueCancelAndFlush(t *testing.T) {

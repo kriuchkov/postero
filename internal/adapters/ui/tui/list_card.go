@@ -1,9 +1,9 @@
 package tui
 
 import (
-	"slices"
+	"path"
+	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
@@ -12,129 +12,6 @@ import (
 	"github.com/kriuchkov/postero/internal/core/models"
 	"github.com/kriuchkov/postero/pkg/htmlmd"
 )
-
-// renderListCard renders one measured message card so
-// the list viewport can pack variable-height rows without extra layout passes.
-func renderListCard(m Model, msg *models.Message, contentWidth int, cursorMode listCursorMode) (string, int) {
-	isSelected := cursorMode == listCursorActive
-	isVisual := cursorMode == listCursorVisual
-	highlighted := isSelected || isVisual
-
-	border := lipgloss.NormalBorder()
-	if highlighted {
-		border.Left = "▌"
-	}
-	cardStyle := lipgloss.NewStyle().
-		Width(contentWidth).
-		Padding(0, 1).
-		Border(border, false, false, false, true).
-		BorderForeground(m.styles.Palette.Faint)
-	switch {
-	case isSelected:
-		cardStyle = cardStyle.BorderForeground(m.styles.Palette.Primary)
-	case isVisual || cursorMode == listCursorPassive:
-		cardStyle = cardStyle.BorderForeground(m.styles.Palette.Secondary)
-	}
-	if highlighted {
-		// A solid background makes the selected/hovered tile read as one block,
-		// even over a translucent terminal. It is applied to the whole card and
-		// to each row (below) as one style over plain text, so lipgloss fills it
-		// with no gaps — never composed from separately styled substrings.
-		//
-		// BorderBackground is essential: the "▌" left-half-block glyph only paints
-		// its left half with the accent colour; without a background the right half
-		// of that cell is transparent, leaving a thin see-through sliver between the
-		// accent bar and the fill on a translucent terminal.
-		cardStyle = cardStyle.
-			Background(m.styles.Palette.Surface).
-			BorderBackground(m.styles.Palette.Surface)
-	}
-
-	cardInnerWidth := max(contentWidth-cardStyle.GetHorizontalFrameSize(), 1)
-
-	// ── plain layout, shared by both paths (no inner ANSI) ─────────────────────
-	sender := sanitizeCellText(strings.TrimSpace(msg.From))
-	if idx := strings.Index(sender, "<"); idx > 0 {
-		sender = strings.TrimSpace(sender[:idx])
-	}
-	if sender == "" {
-		sender = "Unknown sender"
-	}
-	dateStr := msg.Date.Format("02/01/06")
-	if msg.Date.Year() == time.Now().Year() && msg.Date.YearDay() == time.Now().YearDay() {
-		dateStr = msg.Date.Format("15:04")
-	}
-	unread := !msg.IsRead && !msg.IsDraft
-
-	const unreadColWidth = 2 // dot + trailing space; also the shared left gutter
-	dot := " "
-	if unread {
-		dot = "●"
-	}
-	senderMaxWidth := max(cardInnerWidth-lipgloss.Width(dateStr)-1-unreadColWidth, 5)
-	if lipgloss.Width(sender) > senderMaxWidth {
-		sender = truncateText(sender, senderMaxWidth)
-	}
-	gap := max(cardInnerWidth-unreadColWidth-lipgloss.Width(sender)-lipgloss.Width(dateStr), 1)
-
-	subject := sanitizeCellText(msg.Subject)
-	if subject == "" {
-		subject = "(No Subject)"
-	}
-	tagText := listMessageTag(msg)
-	tagPrefix := ""
-	if tagText != "" {
-		tagPrefix = "[" + tagText + "] "
-	}
-	// When the list mixes mail from several accounts, each card names its owner
-	// on the subject row's right edge — otherwise identical newsletters from two
-	// inboxes are indistinguishable.
-	accountTag := listCardAccountTag(m, msg)
-	accountReserve := 0
-	if accountTag != "" {
-		accountReserve = lipgloss.Width(accountTag) + 1
-	}
-	// Subject and preview sit under the sender text, past the same fixed gutter
-	// that holds the unread dot, so every row shares one left edge.
-	subjectWidth := max(cardInnerWidth-unreadColWidth-lipgloss.Width(tagPrefix)-accountReserve, 1)
-	if lipgloss.Width(subject) > subjectWidth {
-		subject = truncateText(subject, subjectWidth)
-	}
-
-	preview := sanitizeCellText(previewLine(msg.Body, max(cardInnerWidth-unreadColWidth, 1)))
-
-	pieces := cardPieces{dot: dot, sender: sender, gap: gap, dateStr: dateStr, tagPrefix: tagPrefix, subject: subject, preview: preview, accountTag: accountTag}
-	var rows []string
-	if highlighted {
-		rows = highlightedCardRows(m, cardInnerWidth, pieces, msg)
-	} else {
-		rows = plainCardRows(m, cardInnerWidth, cursorMode, unread, pieces, msg)
-	}
-
-	block := lipgloss.JoinVertical(lipgloss.Left, rows...)
-	rendered := cardStyle.Render(block)
-	// The card separator is a detached faint rule below the card, not a border
-	// side: it stays the same in every cursor state, never touches the left
-	// accent bar (no corner glyph), and is indented past the border column so it
-	// underlines only the content.
-	separator := lipgloss.NewStyle().
-		Foreground(m.styles.Palette.Faint).
-		Render(" " + strings.Repeat("─", max(lipgloss.Width(rendered)-1, 1)))
-	rendered = lipgloss.JoinVertical(lipgloss.Left, rendered, separator)
-	return rendered, lipgloss.Height(rendered)
-}
-
-// cardPieces holds the plain (unstyled) layout strings shared by both render paths.
-type cardPieces struct {
-	dot        string
-	sender     string
-	gap        int
-	dateStr    string
-	tagPrefix  string
-	subject    string
-	preview    string
-	accountTag string
-}
 
 // sanitizeCellText makes a string width-stable for cell-based layout by
 // dropping runes that make the terminal's cell width diverge from the measured
@@ -285,110 +162,6 @@ func isPictographRune(r rune) bool {
 		(r >= 0xE000 && r <= 0xF8FF) // private use: width depends on the font
 }
 
-// listCardAccountTag names the card's owning account when the list can mix
-// mail from several accounts: more than one account configured and no account
-// scope active in the sidebar.
-func listCardAccountTag(m Model, msg *models.Message) string {
-	if msg == nil || len(m.accountNames) < 2 || strings.TrimSpace(m.activeAccountID) != "" {
-		return ""
-	}
-	account := strings.TrimSpace(msg.AccountID)
-	if account == "" {
-		return ""
-	}
-	return "@" + truncateText(account, 14)
-}
-
-// cardGutter is the fixed left gutter shared by every card row: the unread dot
-// occupies it on the sender line, and the subject/preview rows are indented by it
-// so all three lines align on one left edge.
-const cardGutter = "  "
-
-// highlightedCardRows renders the selected/hovered card: each row is a single
-// style over plain text, so the surface background fills solidly with no gaps.
-func highlightedCardRows(m Model, width int, p cardPieces, msg *models.Message) []string {
-	base := lipgloss.NewStyle().Width(width).Background(m.styles.Palette.Surface)
-	strong := base.Foreground(m.styles.Palette.Highlight).Bold(true)
-	subjectRow := strong.Render(cardGutter + p.tagPrefix + p.subject)
-	if p.accountTag != "" {
-		// Two runs instead of one, but both carry the surface background
-		// explicitly, so the solid fill still has no gaps.
-		text := cardGutter + p.tagPrefix + p.subject
-		gap := max(width-lipgloss.Width(text)-lipgloss.Width(p.accountTag), 1)
-		subjectRow = lipgloss.NewStyle().Background(m.styles.Palette.Surface).Foreground(m.styles.Palette.Highlight).Bold(true).
-			Render(text+strings.Repeat(" ", gap)) +
-			lipgloss.NewStyle().Background(m.styles.Palette.Surface).Foreground(m.styles.Palette.SubText).
-				Render(p.accountTag)
-	}
-	rows := []string{
-		strong.Render(p.dot + " " + p.sender + strings.Repeat(" ", p.gap) + p.dateStr),
-		subjectRow,
-	}
-	if badges := messageStateBadges(msg); badges != "" {
-		rows = append(rows, base.Foreground(m.styles.Palette.Primary).Render(cardGutter+badges))
-	}
-	return append(rows, base.Foreground(m.styles.Palette.SubText).Render(cardGutter+p.preview))
-}
-
-// plainCardRows renders a non-selected card with per-segment colours (no fill).
-func plainCardRows(m Model, width int, cursorMode listCursorMode, unread bool, p cardPieces, msg *models.Message) []string {
-	rowStyle := lipgloss.NewStyle().Width(width).MaxWidth(width)
-
-	marker := "  "
-	if unread {
-		marker = lipgloss.NewStyle().Foreground(m.styles.Palette.Primary).Render("●") + " "
-	}
-	senderStyle := lipgloss.NewStyle().Bold(true).Faint(true).Foreground(m.styles.Palette.Highlight)
-	if cursorMode == listCursorPassive || unread {
-		senderStyle = senderStyle.Faint(false)
-	}
-	dateStyle := lipgloss.NewStyle().Foreground(m.styles.Palette.SubText)
-	row1 := marker + senderStyle.Render(p.sender) + strings.Repeat(" ", p.gap) + dateStyle.Render(p.dateStr)
-
-	subjectStyle := lipgloss.NewStyle().Bold(true).Faint(true).Foreground(m.styles.Palette.Highlight)
-	if cursorMode == listCursorPassive {
-		subjectStyle = subjectStyle.Faint(false)
-	}
-	row2 := subjectStyle.Render(p.subject)
-	if p.tagPrefix != "" {
-		row2 = lipgloss.NewStyle().Foreground(m.styles.Palette.Primary).Render(p.tagPrefix) + row2
-	}
-	row2 = cardGutter + row2 // align subject under the sender text, past the gutter
-	if p.accountTag != "" {
-		used := len(cardGutter) + lipgloss.Width(p.tagPrefix) + lipgloss.Width(p.subject)
-		gap := max(width-used-lipgloss.Width(p.accountTag), 1)
-		row2 += strings.Repeat(" ", gap) +
-			lipgloss.NewStyle().Foreground(m.styles.Palette.SubText).Render(p.accountTag)
-	}
-
-	row3 := cardGutter + lipgloss.NewStyle().Foreground(m.styles.Palette.SubText).Render(p.preview)
-
-	rows := []string{rowStyle.Render(row1), rowStyle.Render(row2)}
-	if chips := renderMessageChips(msg, false); chips != "" {
-		rows = append(rows, rowStyle.Render(cardGutter+chips))
-	}
-	return append(rows, rowStyle.Render(row3))
-}
-
-// messageStateBadges returns the plain state labels for a message (Draft/Spam/
-// Archive) — the unread state is shown as an inline dot, not a badge.
-func messageStateBadges(msg *models.Message) string {
-	if msg == nil {
-		return ""
-	}
-	badges := make([]string, 0, 3)
-	if msg.IsDraft {
-		badges = append(badges, "Draft")
-	}
-	if msg.IsSpam {
-		badges = append(badges, "Spam")
-	}
-	if slices.Contains(msg.Labels, "archive") {
-		badges = append(badges, "Archive")
-	}
-	return strings.Join(badges, "  ")
-}
-
 // previewLine builds the short, single-line card preview. It is deliberately
 // cheap so it can run for every visible card each frame: it never scans more than
 // a small bounded window of the body, strips HTML tags (and drops <style>/<script>
@@ -409,29 +182,50 @@ func previewLine(body string, width int) string {
 	return body
 }
 
-// collapseRunes returns at most maxRunes runes of s with all whitespace collapsed
-// to single spaces, scanning no further than needed.
+// collapseRunes returns at most maxRunes runes of s with all whitespace
+// collapsed to single spaces. Lines quoted with `>` are left out, so a reply
+// previews its own text, as the focus excerpt does. It scans no more than
+// previewScanCap bytes, so a huge quoted tail stays cheap.
 func collapseRunes(s string, maxRunes int) string {
+	if len(s) > previewScanCap {
+		cut := previewScanCap
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		s = s[:cut]
+	}
 	var b strings.Builder
 	runes := 0
-	for _, r := range s {
-		if r == '\n' || r == '\t' || r == '\r' {
-			r = ' '
-		}
-		b.WriteRune(r)
-		runes++
+	for line := range strings.SplitSeq(s, "\n") {
 		if runes >= maxRunes {
 			break
 		}
+		if strings.HasPrefix(strings.TrimLeft(line, " \t"), ">") {
+			continue
+		}
+		for _, r := range line {
+			if r == '\t' || r == '\r' {
+				r = ' '
+			}
+			b.WriteRune(r)
+			runes++
+			if runes >= maxRunes {
+				break
+			}
+		}
+		b.WriteByte(' ')
 	}
 	return strings.Join(strings.Fields(b.String()), " ")
 }
+
+// previewScanCap bounds how many bytes of a body a row preview reads.
+const previewScanCap = 8 << 10
 
 // stripHTMLPreview extracts up to maxRunes runes of visible text from HTML,
 // dropping tags and skipping <style>/<script> bodies. It is bounded by both
 // maxRunes of output and an absolute byte cap so a huge document stays cheap.
 func stripHTMLPreview(body string, maxRunes int) string {
-	const scanCap = 8 << 10
+	const scanCap = previewScanCap
 	lower := strings.ToLower(body)
 	var b strings.Builder
 	inTag := false
@@ -443,6 +237,9 @@ func stripHTMLPreview(body string, maxRunes int) string {
 			continue
 		case strings.HasPrefix(lower[i:], "<script"):
 			i = skipHTMLElement(lower, i, "</script>")
+			continue
+		case strings.HasPrefix(lower[i:], "<blockquote"):
+			i = skipBlockquote(lower, i)
 			continue
 		}
 		r, size := utf8.DecodeRuneInString(body[i:])
@@ -459,6 +256,33 @@ func stripHTMLPreview(body string, maxRunes int) string {
 		i += size
 	}
 	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+// skipBlockquote returns the index after the blockquote that opens at i,
+// nested quotes included, so a reply previews its own text.
+func skipBlockquote(lower string, i int) int {
+	depth := 0
+	for i < len(lower) {
+		next := strings.Index(lower[i:], "blockquote")
+		if next < 0 {
+			return len(lower)
+		}
+		at := i + next
+		i = at + len("blockquote")
+		switch {
+		case at >= 1 && lower[at-1] == '<':
+			depth++
+		case at >= 2 && lower[at-2:at] == "</":
+			depth--
+			if depth <= 0 {
+				if end := strings.IndexByte(lower[i:], '>'); end >= 0 {
+					return i + end + 1
+				}
+				return len(lower)
+			}
+		}
+	}
+	return len(lower)
 }
 
 func skipHTMLElement(lower string, i int, closing string) int {
@@ -500,23 +324,6 @@ func truncateText(value string, width int) string {
 	return "…"
 }
 
-func renderMessageChips(msg *models.Message, selected bool) string {
-	if msg == nil {
-		return ""
-	}
-	chips := []string{}
-	if msg.IsDraft {
-		chips = append(chips, draftChipStyle(selected).Render("Draft"))
-	}
-	if msg.IsSpam {
-		chips = append(chips, spamChipStyle(selected).Render("Spam"))
-	}
-	if slices.Contains(msg.Labels, "archive") {
-		chips = append(chips, archiveChipStyle(selected).Render("Archive"))
-	}
-	return lipgloss.JoinHorizontal(lipgloss.Left, chips...)
-}
-
 func listMessageTag(msg *models.Message) string {
 	if msg == nil {
 		return ""
@@ -531,34 +338,62 @@ func listMessageTag(msg *models.Message) string {
 	return ""
 }
 
-func baseChipStyle(selected bool) lipgloss.Style {
-	style := lipgloss.NewStyle().Foreground(lipgloss.Color("250")).Background(lipgloss.Color("238")).Padding(0, 1).MarginRight(1)
-	if selected {
-		style = style.Foreground(lipgloss.Color("255")).Background(lipgloss.Color("239"))
+// attachmentInfos describes a message's attachments: from the loaded blobs
+// when there are any, otherwise from the read-only summary a list row
+// carries. It never fills msg.Attachments — a non-empty Attachments means
+// "blobs loaded" to the save and safe-view paths.
+func attachmentInfos(msg *models.Message) []models.AttachmentInfo {
+	if msg == nil {
+		return nil
 	}
-	return style
+	if msg.Attachments != nil {
+		infos := models.SummarizeAttachments(msg.Attachments)
+		// A part the store did not size is as big as its loaded data
+		// (spec-rw §1.7), so FILES and the v panel agree.
+		i := 0
+		for _, attachment := range msg.Attachments {
+			if attachment == nil {
+				continue
+			}
+			infos[i].Size = int64(attachmentSize(attachment))
+			i++
+		}
+		return infos
+	}
+	return msg.AttachmentSummary
 }
 
-func draftChipStyle(selected bool) lipgloss.Style {
-	style := baseChipStyle(selected)
-	if selected {
-		style = style.Foreground(lipgloss.Color("255")).Background(lipgloss.Color("241"))
+// attachmentSize is a part's size in bytes: the size the store recorded, or
+// the length of its loaded data when it recorded none.
+func attachmentSize(attachment *models.Attachment) int {
+	if attachment.Size > 0 {
+		return int(attachment.Size)
 	}
-	return style
+	return len(attachment.Data)
 }
 
-func spamChipStyle(selected bool) lipgloss.Style {
-	style := baseChipStyle(selected).Foreground(lipgloss.Color("203"))
-	if selected {
-		style = style.Foreground(lipgloss.Color("255")).Background(lipgloss.Color("160"))
+// attachmentWord is the files column of a list row: the extension of a single
+// file of a well-known type ("pdf"), "1 file" for any other single file, and
+// "N files" for more. Inline parts (images the body shows) do not count.
+func attachmentWord(msg *models.Message) string {
+	files := attachmentFiles(msg)
+	switch len(files) {
+	case 0:
+		return ""
+	case 1:
+		if ext := strings.ToLower(strings.TrimPrefix(path.Ext(files[0].Filename), ".")); knownFileExtension(ext) {
+			return ext
+		}
+		return "1 file"
 	}
-	return style
+	return strconv.Itoa(len(files)) + " files"
 }
 
-func archiveChipStyle(selected bool) lipgloss.Style {
-	style := baseChipStyle(selected)
-	if selected {
-		style = style.Foreground(lipgloss.Color("255")).Background(lipgloss.Color("24"))
+// knownFileExtension lists the file types a row names by extension.
+func knownFileExtension(ext string) bool {
+	switch ext {
+	case "pdf", "ics", "zip", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "png", "jpg", "jpeg", "gif":
+		return true
 	}
-	return style
+	return false
 }

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCheckSender(t *testing.T) {
@@ -89,6 +90,26 @@ func TestParseUnsubscribe(t *testing.T) {
 	assert.Equal(t, UnsubscribeNone, (*Unsubscribe)(nil).Method())
 	target, _ = ParseUnsubscribe("<mailto:leave@list.example>", "").MailtoTarget()
 	assert.Equal(t, "unsubscribe", target.Subject)
+}
+
+func TestParseUnsubscribeKeepsCommasInsideBrackets(t *testing.T) {
+	t.Parallel()
+	u := ParseUnsubscribe(
+		"<https://list.example/u?ids=1,2,3&t=a,b>, <mailto:leave@list.example?subject=stop,now>",
+		"List-Unsubscribe=One-Click",
+	)
+	require.NotNil(t, u)
+	assert.Equal(t, "https://list.example/u?ids=1,2,3&t=a,b", u.HTTPS)
+	assert.Equal(t, "mailto:leave@list.example?subject=stop,now", u.Mailto)
+
+	folded := ParseUnsubscribe("<https://list.example/u?id=\r\n 12345> (web), <mailto:leave@list.example>", "")
+	require.NotNil(t, folded)
+	assert.Equal(t, "https://list.example/u?id=12345", folded.HTTPS, "a folded header loses its whitespace, a comment is ignored")
+
+	bare := ParseUnsubscribe("https://list.example/u, mailto:leave@list.example", "")
+	require.NotNil(t, bare)
+	assert.Equal(t, "https://list.example/u", bare.HTTPS, "a value without brackets still splits on commas")
+	assert.Equal(t, "mailto:leave@list.example", bare.Mailto)
 }
 
 func TestMailRules(t *testing.T) {

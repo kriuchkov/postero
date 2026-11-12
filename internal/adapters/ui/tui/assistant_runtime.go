@@ -3,26 +3,26 @@ package tui
 import (
 	"context"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/go-faster/errors"
 
 	"github.com/kriuchkov/postero/internal/core/models"
-	"github.com/kriuchkov/postero/pkg/compose"
 )
 
 type aiDraftGeneratedMsg struct {
+	token          int // the aiRequestToken of the request that produced it
 	draft          *models.Message
 	title          string
-	hint           string
 	status         string
 	focusIndex     int
 	composeEditing bool
-	moveCursorTop  bool
 }
 
 type aiDraftFailedMsg struct {
-	err error
+	token int
+	err   error
 }
 
 type aiCommandOptions struct {
@@ -90,8 +90,9 @@ func parseAICommandOptions(raw string) (aiCommandOptions, error) {
 
 func (m Model) generateComposeAIDraft(options aiCommandOptions) tea.Cmd {
 	if m.assistant == nil {
+		token := m.aiRequestToken
 		return func() tea.Msg {
-			return aiDraftFailedMsg{err: errors.New("AI drafting is not configured")}
+			return aiDraftFailedMsg{token: token, err: errors.New("AI drafting is not configured")}
 		}
 	}
 
@@ -125,86 +126,86 @@ func (m Model) generateComposeAIDraft(options aiCommandOptions) tea.Cmd {
 		Instruction: strings.TrimSpace(options.instruction),
 	}
 
+	token := m.aiRequestToken
 	return func() tea.Msg {
-		generated, err := m.assistant.GenerateDraft(context.Background(), request)
+		ctx, cancel := context.WithTimeout(context.Background(), aiRequestTimeout)
+		defer cancel()
+		generated, err := m.assistant.GenerateDraft(ctx, request)
 		if err != nil {
-			return aiDraftFailedMsg{err: err}
+			return aiDraftFailedMsg{token: token, err: err}
+		}
+		if generated == nil {
+			return aiDraftFailedMsg{token: token, err: errors.New("the assistant returned no draft")}
 		}
 		draft.Subject = firstNonEmptyTrimmed(generated.Subject, draft.Subject)
 		draft.Body = generated.Body
 		draft.AccountID = firstNonEmptyTrimmed(draft.AccountID, accountID)
 		draft.From = firstNonEmptyTrimmed(draft.From, from, m.senderForAccount(draft.AccountID))
 		return aiDraftGeneratedMsg{
+			token:          token,
 			draft:          draft,
 			title:          "AI Compose",
-			hint:           "Review the generated draft, then edit or send it.",
 			status:         "AI draft ready",
-			focusIndex:     3,
+			focusIndex:     focusBody,
 			composeEditing: true,
 		}
 	}
 }
 
-func (m Model) generateReplyAIDraft(options aiCommandOptions, replyAll bool) tea.Cmd {
+// aiReplyTextMsg is the text the assistant wrote for the reply open in
+// compose; the AI block inserts it above the quote (D39).
+type aiReplyTextMsg struct {
+	token    int // the aiRequestToken of the request that produced it
+	draftKey int // the composeSession it was asked for (D40)
+	subject  string
+	body     string
+}
+
+// aiRequestTimeout bounds one GenerateDraft call (D40).
+const aiRequestTimeout = 2 * time.Minute
+
+// generateReplyAIText asks the assistant for a reply to the message the open
+// reply answers. The result lands as aiReplyTextMsg; it never opens compose.
+func (m Model) generateReplyAIText(instruction, template string, replyAll bool) tea.Cmd {
+	token := m.aiRequestToken
 	if m.assistant == nil {
 		return func() tea.Msg {
-			return aiDraftFailedMsg{err: errors.New("AI drafting is not configured")}
+			return aiDraftFailedMsg{token: token, err: errors.New("AI drafting is not configured")}
 		}
 	}
-
-	selected, ok := m.selectedMessage()
-	if !ok {
+	if m.composeOriginal == nil || m.activeDraft == nil {
 		return func() tea.Msg {
-			return aiDraftFailedMsg{err: errors.New("Select a message before generating an AI reply")}
+			return aiDraftFailedMsg{token: token, err: errors.New("Select a message before generating an AI reply")}
 		}
 	}
 
-	accountID := firstNonEmptyTrimmed(selected.AccountID, m.defaultAcctID)
-	from := firstNonEmptyTrimmed(m.senderForAccount(accountID), m.defaultFrom)
+	original := cloneMessage(m.composeOriginal)
+	accountID := firstNonEmptyTrimmed(m.activeDraft.AccountID, original.AccountID, m.defaultAcctID)
+	from := firstNonEmptyTrimmed(m.activeDraft.From, m.senderForAccount(accountID), m.defaultFrom)
 	request := models.GenerateDraftRequest{
 		Mode:        "reply",
-		Template:    strings.TrimSpace(options.template),
+		Template:    strings.TrimSpace(template),
 		AccountID:   accountID,
 		From:        from,
-		Subject:     strings.TrimSpace(selected.Subject),
-		Body:        strings.TrimSpace(selected.Body),
-		Instruction: strings.TrimSpace(options.instruction),
+		Subject:     strings.TrimSpace(original.Subject),
+		Body:        strings.TrimSpace(original.Body),
+		Instruction: strings.TrimSpace(instruction),
 		ReplyAll:    replyAll,
-		Original:    &selected,
+		Original:    original,
 	}
-
+	assistant := m.assistant
+	draftKey := m.composeSession
 	return func() tea.Msg {
-		generated, err := m.assistant.GenerateDraft(context.Background(), request)
+		ctx, cancel := context.WithTimeout(context.Background(), aiRequestTimeout)
+		defer cancel()
+		generated, err := assistant.GenerateDraft(ctx, request)
 		if err != nil {
-			return aiDraftFailedMsg{err: err}
+			return aiDraftFailedMsg{token: token, err: err}
 		}
-		replyDraft := compose.BuildReply(&selected, compose.ReplyOptions{
-			ReplyAll: replyAll,
-			Self:     []string{from},
-			Body:     generated.Body,
-		})
-		title := "AI Reply"
-		if replyAll {
-			title = "AI Reply all"
+		if generated == nil {
+			return aiDraftFailedMsg{token: token, err: errors.New("the assistant returned no draft")}
 		}
-		return aiDraftGeneratedMsg{
-			draft: &models.Message{
-				AccountID: accountID,
-				From:      from,
-				ThreadID:  replyDraft.ThreadID,
-				Meta:      replyDraft.Meta(),
-				Subject:   firstNonEmptyTrimmed(generated.Subject, replyDraft.Subject),
-				To:        replyDraft.To,
-				Cc:        replyDraft.Cc,
-				Body:      replyDraft.Body,
-			},
-			title:          title,
-			hint:           "Review the generated reply above the quoted message.",
-			status:         "AI reply ready",
-			focusIndex:     3,
-			composeEditing: true,
-			moveCursorTop:  true,
-		}
+		return aiReplyTextMsg{token: token, draftKey: draftKey, subject: generated.Subject, body: generated.Body}
 	}
 }
 

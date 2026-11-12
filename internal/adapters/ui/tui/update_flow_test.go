@@ -9,6 +9,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -92,7 +93,6 @@ func TestReplyAllSetsComposeContext(t *testing.T) {
 	updated := updateModel(t, m, keyRune('R'))
 
 	assert.Equal(t, "Reply all", updated.composeTitle)
-	assert.Equal(t, "Type above the quoted message.", updated.composeHint)
 }
 
 func TestReplyStartsTypingAboveQuotedMessage(t *testing.T) {
@@ -127,13 +127,18 @@ func TestEnterAdvancesComposeFocusBeforeBody(t *testing.T) {
 	assert.Equal(t, 1, updated.focusIndex)
 	assert.True(t, updated.composeEditing)
 
-	// Enter keeps writing mode active while advancing to the next field.
+	// Enter keeps writing mode active while advancing to the next field,
+	// in composeFocusOrder: to, cc, subject, body (D34).
 	updated = updateModel(t, updated, tea.KeyMsg{Type: tea.KeyEnter})
-	assert.Equal(t, 2, updated.focusIndex)
+	assert.Equal(t, focusCc, updated.focusIndex)
 	assert.True(t, updated.composeEditing)
 
 	updated = updateModel(t, updated, tea.KeyMsg{Type: tea.KeyEnter})
-	assert.Equal(t, 3, updated.focusIndex)
+	assert.Equal(t, focusSubject, updated.focusIndex)
+	assert.True(t, updated.composeEditing)
+
+	updated = updateModel(t, updated, tea.KeyMsg{Type: tea.KeyEnter})
+	assert.Equal(t, focusBody, updated.focusIndex)
 	assert.True(t, updated.composeEditing)
 
 	updated = updateModel(t, updated, tea.KeyMsg{Type: tea.KeyEnter})
@@ -191,7 +196,6 @@ func TestForwardSetsComposeContext(t *testing.T) {
 	assert.Equal(t, stateCompose, updated.state)
 	assert.Equal(t, 1, updated.focusIndex)
 	assert.Equal(t, "Forward", updated.composeTitle)
-	assert.Equal(t, "Add recipients, then edit the forwarded message below.", updated.composeHint)
 	assert.True(t, updated.composeEditing)
 }
 
@@ -240,14 +244,14 @@ func TestComposeJKMovesFocusInNormalMode(t *testing.T) {
 	m.enterComposeState(&models.Message{AccountID: "personal", From: "me@example.com", Subject: "Hello", Body: "Body"}, 0)
 
 	updated := updateModel(t, m, keyRune('j'))
-	assert.Equal(t, 1, updated.focusIndex)
+	assert.Equal(t, focusTo, updated.focusIndex)
 	assert.False(t, updated.composeEditing)
 
 	updated = updateModel(t, updated, keyRune('j'))
-	assert.Equal(t, 2, updated.focusIndex)
+	assert.Equal(t, focusCc, updated.focusIndex, "j follows composeFocusOrder (D34)")
 
 	updated = updateModel(t, updated, keyRune('k'))
-	assert.Equal(t, 1, updated.focusIndex)
+	assert.Equal(t, focusTo, updated.focusIndex)
 }
 
 func TestComposeHLCyclesAccountInNormalMode(t *testing.T) {
@@ -263,23 +267,12 @@ func TestComposeHLCyclesAccountInNormalMode(t *testing.T) {
 	assert.Equal(t, "me@example.com", updated.activeDraft.From)
 }
 
-func TestGGAndGMoveListAndSidebarLikeVim(t *testing.T) {
+func TestGGAndGMoveListLikeVim(t *testing.T) {
 	m := testModel()
-	m.state = stateSidebar
-	m.sidebarCursor = len(m.sidebarItems) - 1
+	m.state = stateList
+	m.listCursor = len(m.messages) - 1
 
 	updated := updateModel(t, m, keyRune('g'))
-	assert.Equal(t, len(m.sidebarItems)-1, updated.sidebarCursor)
-
-	updated = updateModel(t, updated, keyRune('g'))
-	assert.Equal(t, 0, updated.sidebarCursor)
-
-	updated = updateModel(t, updated, keyRune('G'))
-	assert.Equal(t, len(updated.sidebarItems)-1, updated.sidebarCursor)
-
-	updated.state = stateList
-	updated.listCursor = len(updated.messages) - 1
-	updated = updateModel(t, updated, keyRune('g'))
 	assert.Equal(t, len(updated.messages)-1, updated.listCursor)
 
 	updated = updateModel(t, updated, keyRune('g'))
@@ -436,6 +429,8 @@ func TestSaveDraftCreatesDraftAndReturnsToList(t *testing.T) {
 	assert.Equal(t, "Draft saved", updated.statusMessage)
 	assert.False(t, updated.statusError)
 	require.NotNil(t, cmd)
+	reloaded := updateModel(t, updated, cmd())
+	assert.Equal(t, "msg-1", reloaded.currentMessageID(), "the list keeps the cursor where compose was opened (D42)")
 }
 
 func TestSaveDraftUpdatesExistingDraft(t *testing.T) {
@@ -483,15 +478,55 @@ func TestEnterOnDraftOpensComposeForEditing(t *testing.T) {
 	assert.True(t, updated.messages[0].IsRead)
 }
 
-func TestMovingSelectionMarksUnreadMessageAsRead(t *testing.T) {
+// TestMovingSelectionLeavesMessagesUnread: moving in B no longer marks a
+// message read (D18); every list motion leaves it unread.
+func TestMovingSelectionLeavesMessagesUnread(t *testing.T) {
+	keys := []tea.KeyMsg{
+		{Type: tea.KeyDown}, {Type: tea.KeyUp}, keyRune('j'), keyRune('k'),
+		{Type: tea.KeyPgDown}, {Type: tea.KeyPgUp}, {Type: tea.KeyCtrlD}, {Type: tea.KeyCtrlU},
+		keyRune('G'), keyRune('g'), keyRune('g'), keyRune('L'), keyRune('H'), keyRune('M'),
+	}
+	service := &messageServiceStub{inbox: sampleMessages()}
+	m := testModelWithService(service)
+	m.width, m.height = 120, 30
+	m.state = stateList
+	moved := false
+	for _, key := range keys {
+		before := m.listCursor
+		m = updateModel(t, m, key)
+		moved = moved || m.listCursor != before
+	}
+	require.True(t, moved, "the keys moved the cursor")
+	assert.Empty(t, service.markReadCalls)
+	for _, msg := range m.messages {
+		assert.False(t, msg.IsRead, "%s stays unread", msg.ID)
+	}
+
+	// n/N in B move to the next match without marking it read either.
+	m.searchQuery = "Subject"
+	m = updateModel(t, m, keyRune('n'))
+	assert.Empty(t, service.markReadCalls)
+	assert.False(t, m.messages[m.listCursor].IsRead, "n leaves the match unread")
+}
+
+// TestEnterMarksRead: opening the message with enter marks it read; n in
+// the reader, which opens the next match there, marks that one read too.
+func TestEnterMarksRead(t *testing.T) {
 	service := &messageServiceStub{inbox: sampleMessages()}
 	m := testModelWithService(service)
 	m.state = stateList
+	m = updateModel(t, m, keyRune('j'))
+	require.Empty(t, service.markReadCalls)
 
-	updated := updateModel(t, m, tea.KeyMsg{Type: tea.KeyDown})
-
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	assert.Equal(t, stateContent, m.state)
 	assert.Equal(t, []string{"msg-2"}, service.markReadCalls)
-	assert.True(t, updated.messages[1].IsRead)
+	assert.True(t, m.messages[1].IsRead)
+
+	m.searchQuery = "Subject"
+	m = updateModel(t, m, keyRune('n'))
+	assert.Equal(t, 0, m.listCursor)
+	assert.Equal(t, []string{"msg-2", "msg-1"}, service.markReadCalls)
 }
 
 func TestOpeningContentMarksUnreadMessageAsRead(t *testing.T) {
@@ -499,7 +534,12 @@ func TestOpeningContentMarksUnreadMessageAsRead(t *testing.T) {
 	m := testModelWithService(service)
 	m.state = stateList
 
-	updated := updateModel(t, m, tea.KeyMsg{Type: tea.KeyRight})
+	// → switches tabs now; it never opens the reader.
+	right := updateModel(t, m, tea.KeyMsg{Type: tea.KeyRight})
+	assert.Equal(t, stateList, right.state)
+	assert.Empty(t, service.markReadCalls)
+
+	updated := updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 
 	assert.Equal(t, stateContent, updated.state)
 	assert.Equal(t, []string{"msg-1"}, service.markReadCalls)
@@ -518,16 +558,50 @@ func TestEnterOpensContentForRegularMessage(t *testing.T) {
 	assert.True(t, updated.messages[0].IsRead)
 }
 
-func TestEnterOpensSelectedMailboxFromSidebar(t *testing.T) {
-	service := &messageServiceStub{inbox: sampleMessages()}
+func TestPickerEnterAppliesAccount(t *testing.T) {
+	service := &messageServiceStub{inbox: sampleAccountMessages()}
 	m := testModelWithService(service)
-	m.state = stateSidebar
+	m.accountNames = []string{"Outlook", "Gmail"}
+	m.sidebarCursor = 1 // Sent: choosing an account keeps the tab
+	m.state = stateList
 
-	updatedAny, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	updated := updatedAny.(Model)
+	m = updateModel(t, m, keyRune('@'))
+	require.True(t, m.pickerOpen)
+	assert.Equal(t, 0, m.pickerCursor, "the cursor starts on All accounts")
+	m = updateModel(t, m, keyRune('j'))
+	m = updateModel(t, m, keyRune('j'))
 
+	updated, cmd := updateModelWithCmd(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	assert.False(t, updated.pickerOpen)
+	assert.Equal(t, "Gmail", updated.activeAccountID)
 	assert.Equal(t, stateList, updated.state)
 	require.NotNil(t, cmd)
+
+	loaded := updateModel(t, updated, cmd())
+	assert.Equal(t, "Gmail", service.lastSearch.AccountID)
+	assert.Equal(t, "Gmail", loaded.activeAccountID)
+	assert.Equal(t, "Sent", loaded.currentFolder(), "the tab stays")
+
+	// All accounts clears the scope.
+	loaded = updateModel(t, loaded, keyRune('@'))
+	assert.Equal(t, 2, loaded.pickerCursor, "the cursor starts on the active account")
+	loaded = updateModel(t, loaded, keyRune('k'))
+	loaded = updateModel(t, loaded, keyRune('k'))
+	cleared, cmd := updateModelWithCmd(t, loaded, tea.KeyMsg{Type: tea.KeyEnter})
+	assert.Empty(t, cleared.activeAccountID)
+	assert.Equal(t, "Account scope cleared", cleared.statusMessage)
+	require.NotNil(t, cmd)
+
+	// A digit picks an account directly; esc, @ and q close without change.
+	for _, closeKey := range []tea.KeyMsg{{Type: tea.KeyEsc}, keyRune('@'), keyRune('q')} {
+		opened := updateModel(t, cleared, keyRune('@'))
+		closed, closeCmd := updateModelWithCmd(t, opened, closeKey)
+		assert.False(t, closed.pickerOpen, "%q closes the picker", closeKey.String())
+		assert.Nil(t, closeCmd)
+		assert.Empty(t, closed.activeAccountID)
+	}
+	digit := updateModel(t, updateModel(t, cleared, keyRune('@')), keyRune('1'))
+	assert.Equal(t, "Outlook", digit.activeAccountID)
 }
 
 func TestContentViewportScrollsWithoutChangingSelection(t *testing.T) {
@@ -572,7 +646,7 @@ func TestSearchModeFiltersCurrentMailboxLive(t *testing.T) {
 	assert.False(t, updated.searchActive)
 	assert.Equal(t, "2", updated.searchQuery)
 	require.Len(t, updated.messages, 1)
-	assert.Equal(t, "Search: 1 of 1 messages • n/N next/prev", updated.statusMessage)
+	assert.Equal(t, "1 match · n/N next/prev", updated.statusMessage, "one count wording with the ruler, and · as the separator")
 }
 
 func TestSlashFallbackOpensSearchEvenIfConfiguredBindingDiffers(t *testing.T) {
@@ -720,14 +794,23 @@ func TestHMLJumpWithinVisibleListWindow(t *testing.T) {
 	m.state = stateList
 	m.listCursor = 5
 
+	// At 120×24 the list has 13 rows (4–16; row 17 separates it from the
+	// focus box): the section header and messages 0–11. H/M/L stay out of the
+	// bottom scroll-off margin (the window can still scroll down), so they
+	// pick messages 0, 4 and 9 and never scroll.
+	require.Equal(t, 13, browseLayout(m).listRows)
+	assert.Equal(t, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, visibleListMessages(m, browseLayout(m).listRows))
+
 	topJump := updateModel(t, m, keyRune('H'))
-	assert.Equal(t, 2, topJump.listCursor)
+	assert.Equal(t, 0, topJump.listCursor)
+	assert.Equal(t, 0, topJump.listOffset)
 
 	middleJump := updateModel(t, m, keyRune('M'))
-	assert.Equal(t, 3, middleJump.listCursor)
+	assert.Equal(t, 4, middleJump.listCursor)
 
 	bottomJump := updateModel(t, m, keyRune('L'))
-	assert.Equal(t, 5, bottomJump.listCursor)
+	assert.Equal(t, 9, bottomJump.listCursor)
+	assert.Equal(t, 0, bottomJump.listOffset, "L does not scroll the list")
 }
 
 func TestColonOpensCommandPromptAndRunsMailboxCommand(t *testing.T) {
@@ -912,7 +995,7 @@ func TestComposeAICommandUsesAssistantAndOpensCompose(t *testing.T) {
 
 	updated, cmd := updateModelWithCmd(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 	require.NotNil(t, cmd)
-	assert.Equal(t, "Generating AI draft...", updated.statusMessage)
+	assert.Equal(t, "Generating AI draft…", updated.statusMessage)
 	assert.True(t, updated.aiGenerating)
 	assert.Equal(t, "AI draft", updated.aiLoadingLabel)
 
@@ -943,7 +1026,7 @@ func TestReplyAICommandUsesSelectedMessageAndOpensReplyDraft(t *testing.T) {
 
 	updated, cmd := updateModelWithCmd(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 	require.NotNil(t, cmd)
-	assert.Equal(t, "Generating AI reply...", updated.statusMessage)
+	assert.Equal(t, "Generating AI reply…", updated.statusMessage)
 
 	updated = updateModel(t, updated, cmd())
 	require.Len(t, assistant.requests, 1)
@@ -954,10 +1037,14 @@ func TestReplyAICommandUsesSelectedMessageAndOpensReplyDraft(t *testing.T) {
 	assert.Equal(t, stateCompose, updated.state)
 	require.NotNil(t, updated.activeDraft)
 	assert.Equal(t, "AI Reply", updated.composeTitle)
+	assert.Equal(t, "Reply", composeHeaderLabel(updated.composeTitle), "the header maps it to Reply (D39)")
 	assert.Contains(t, updated.activeDraft.Body, "Thanks, this works for us.")
 	assert.Contains(t, updated.activeDraft.Body, "wrote:")
-	assert.True(t, updated.composeEditing)
-	assert.Equal(t, "AI reply ready", updated.statusMessage)
+	assert.Less(t, strings.Index(updated.activeDraft.Body, "Thanks"), strings.Index(updated.activeDraft.Body, "wrote:"))
+	assert.False(t, updated.composeEditing, "normal mode on the body after the insertion")
+	assert.Equal(t, focusBody, updated.focusIndex)
+	assert.Equal(t, aiDone, updated.aiBlock)
+	assert.Equal(t, statusAIInserted, updated.statusMessage)
 }
 
 func TestReplyAICommandAcceptsTemplateFlag(t *testing.T) {
@@ -1038,12 +1125,17 @@ func TestCountPrefixMovesComposeFields(t *testing.T) {
 
 	updated := updateModel(t, m, keyRune('2'))
 	updated = updateModel(t, updated, keyRune('j'))
-	assert.Equal(t, 2, updated.focusIndex)
+	assert.Equal(t, focusCc, updated.focusIndex, "2j: two fields on in composeFocusOrder")
 
 	updated = updateModel(t, updated, keyRune('3'))
 	updated = updateModel(t, updated, keyRune('g'))
 	updated = updateModel(t, updated, keyRune('g'))
-	assert.Equal(t, 2, updated.focusIndex)
+	assert.Equal(t, focusCc, updated.focusIndex, "3gg: the third field (cc)")
+
+	updated = updateModel(t, updated, keyRune('4'))
+	updated = updateModel(t, updated, keyRune('g'))
+	updated = updateModel(t, updated, keyRune('g'))
+	assert.Equal(t, focusSubject, updated.focusIndex)
 }
 
 func TestDeleteKeyTogglesDeleteAndRefreshesMessages(t *testing.T) {
@@ -1094,9 +1186,9 @@ func TestDeleteKeyPushesServerTrashMoveInBackground(t *testing.T) {
 	require.True(t, pushed, "one batched command must run the server push")
 	assert.Equal(t, []string{"msg-2"}, service.pushTrashCalls)
 
-	failed := updateModel(t, updated, trashPushedMsg{id: "msg-2", err: errors.New("imap down")})
+	failed := updateModel(t, updated, trashPushedMsg{id: "msg-2", err: errors.New("can't reach imap.example:993: connection refused")})
 	assert.True(t, failed.statusError)
-	assert.Contains(t, failed.statusMessage, "server move failed")
+	assert.Equal(t, "In trash here; the server copy moves on the next sync (can't reach imap.example:993: connection refused)", failed.statusMessage)
 }
 
 func TestDeleteUndoRestoresMessageToMailbox(t *testing.T) {
@@ -1449,22 +1541,30 @@ func TestTabAndShiftTabMoveComposeFocus(t *testing.T) {
 	m := testModel()
 	m.enterComposeState(&models.Message{To: []string{"user@example.com"}, Subject: "Hello", Body: "Body"}, 0)
 
+	// tab follows composeFocusOrder: account, to, cc, subject, body (D34).
 	updated := updateModel(t, m, tea.KeyMsg{Type: tea.KeyTab})
-	assert.Equal(t, 1, updated.focusIndex)
+	assert.Equal(t, focusTo, updated.focusIndex)
 
 	updated = updateModel(t, updated, tea.KeyMsg{Type: tea.KeyTab})
-	assert.Equal(t, 2, updated.focusIndex)
+	assert.Equal(t, focusCc, updated.focusIndex)
 
 	updated = updateModel(t, updated, tea.KeyMsg{Type: tea.KeyTab})
-	assert.Equal(t, 3, updated.focusIndex)
+	assert.Equal(t, focusSubject, updated.focusIndex)
 
 	updated = updateModel(t, updated, tea.KeyMsg{Type: tea.KeyShiftTab})
-	assert.Equal(t, 2, updated.focusIndex)
+	assert.Equal(t, focusCc, updated.focusIndex)
+
+	updated = updateModel(t, updated, tea.KeyMsg{Type: tea.KeyTab})
+	updated = updateModel(t, updated, tea.KeyMsg{Type: tea.KeyTab})
+	assert.Equal(t, focusBody, updated.focusIndex)
+	updated = updateModel(t, updated, tea.KeyMsg{Type: tea.KeyTab})
+	assert.Equal(t, focusAccount, updated.focusIndex, "tab wraps around")
 }
 
 func TestEscCancelsComposeAndReturnsToList(t *testing.T) {
 	service := &messageServiceStub{inbox: sampleMessages()}
 	m := testModelWithService(service)
+	m.listCursor = 1
 	m.enterComposeState(&models.Message{To: []string{"user@example.com"}, Subject: "Hello", Body: "Body"}, 1)
 
 	updatedAny, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
@@ -1478,6 +1578,7 @@ func TestEscCancelsComposeAndReturnsToList(t *testing.T) {
 	msg := cmd()
 	reloaded := updateModel(t, updated, msg)
 	assert.NotEmpty(t, reloaded.messages)
+	assert.Equal(t, "msg-2", reloaded.currentMessageID(), "the cursor stays on the message compose was opened from (D42)")
 }
 
 func TestComposeSendErrorKeepsComposeState(t *testing.T) {
@@ -1521,18 +1622,51 @@ func TestComposeCreateErrorKeepsComposeStateAndShowsError(t *testing.T) {
 	assert.True(t, updated.statusError)
 }
 
-func TestRightAndLeftChangePaneFocus(t *testing.T) {
-	m := testModel()
-	m.state = stateSidebar
+func TestArrowsAndHLSwitchTabs(t *testing.T) {
+	service := &messageServiceStub{inbox: sampleAccountMessages()}
+	m := testModelWithService(service)
+	m.state = stateList
+	m.activeAccountID = "Gmail"
+	m.activeTagID = "work"
+	// The 6-folder fixture draws its tabs in board order:
+	// Inbox, Drafts, Sent, Archive, Spam, Trash.
+	require.Equal(t, []string{"Inbox", "Drafts", "Sent", "Archive", "Spam", "Trash"}, visibleTabs(m))
 
-	updated := updateModel(t, m, tea.KeyMsg{Type: tea.KeyRight})
+	updated, cmd := updateModelWithCmd(t, m, tea.KeyMsg{Type: tea.KeyRight})
+	assert.Equal(t, "Drafts", updated.currentFolder())
 	assert.Equal(t, stateList, updated.state)
+	require.NotNil(t, cmd, "a tab switch reloads the list")
+	assert.Empty(t, updated.statusMessage, "the tab change is visible; no status")
+	assert.Equal(t, "Gmail", updated.activeAccountID, "the account scope carries over")
+	assert.Equal(t, "work", updated.activeTagID, "the tag carries over")
 
-	updated = updateModel(t, updated, tea.KeyMsg{Type: tea.KeyRight})
-	assert.Equal(t, stateContent, updated.state)
-
+	updated = updateModel(t, updated, keyRune('l'))
+	assert.Equal(t, "Sent", updated.currentFolder())
+	updated = updateModel(t, updated, keyRune('h'))
+	assert.Equal(t, "Drafts", updated.currentFolder())
 	updated = updateModel(t, updated, tea.KeyMsg{Type: tea.KeyLeft})
-	assert.Equal(t, stateList, updated.state)
+	assert.Equal(t, "Inbox", updated.currentFolder())
+
+	// Clamped at both ends, no wrap and no reload.
+	clamped, cmd := updateModelWithCmd(t, updated, tea.KeyMsg{Type: tea.KeyLeft})
+	assert.Equal(t, "Inbox", clamped.currentFolder())
+	assert.Nil(t, cmd)
+
+	last := updateModel(t, updated, keyRune('9'))
+	last = updateModel(t, last, keyRune('l'))
+	assert.Equal(t, "Trash", last.currentFolder(), "a count moves several tabs and clamps")
+	again, cmd := updateModelWithCmd(t, last, keyRune('l'))
+	assert.Equal(t, "Trash", again.currentFolder())
+	assert.Nil(t, cmd)
+
+	// In the reader, h/← go back to the list and l/→ do nothing.
+	reader := updated
+	reader.state = stateContent
+	stay := updateModel(t, reader, keyRune('l'))
+	assert.Equal(t, stateContent, stay.state)
+	assert.Equal(t, "Inbox", stay.currentFolder())
+	back := updateModel(t, reader, keyRune('h'))
+	assert.Equal(t, stateList, back.state)
 }
 
 func TestQuitReturnsQuitCommand(t *testing.T) {
@@ -1546,27 +1680,32 @@ func TestQuitReturnsQuitCommand(t *testing.T) {
 	assert.NotNil(t, cmd())
 }
 
-func TestSidebarNavigationFetchesMessages(t *testing.T) {
+func TestTabSwitchFetches(t *testing.T) {
 	service := &messageServiceStub{inbox: sampleSentMessages()}
 	m := testModelWithService(service)
-	m.state = stateSidebar
+	m.state = stateList
+	m.messages = nil
+	m.allMessages = nil
 
-	updatedAny, cmd := m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	updated := updatedAny.(Model)
-	assert.Equal(t, 1, updated.sidebarCursor)
+	m = updateModel(t, m, keyRune('2'))
+	updated, cmd := updateModelWithCmd(t, m, keyRune('l'))
+	assert.Equal(t, "Sent", updated.currentFolder())
+	assert.Equal(t, 1, updated.sidebarCursor, "the folder store keeps production order")
+	assert.True(t, updated.messagesLoading)
 	require.NotNil(t, cmd)
 
-	msg := cmd()
-	reloaded := updateModel(t, updated, msg)
+	reloaded := updateModel(t, updated, cmd())
 	assert.NotEmpty(t, reloaded.messages)
+	assert.Equal(t, "sent-1", reloaded.messages[0].ID)
 }
 
 func TestFetchMessagesUsesLabelSelectionForAccountSection(t *testing.T) {
 	service := &messageServiceStub{inbox: sampleAccountMessages()}
 	m := testModelWithService(service)
-	m.sidebarItems = []string{"Inbox", "", "Accounts:", "  Outlook", "  Gmail"}
+	m.sidebarItems = []string{"Inbox"}
 	m.accountNames = []string{"Outlook", "Gmail"}
-	m.sidebarCursor = 3
+	m.sidebarCursor = 0
+	m.activeAccountID = "Outlook" // what the @ picker sets
 
 	cmd := m.fetchMessages()
 	require.NotNil(t, cmd)
@@ -1576,19 +1715,20 @@ func TestFetchMessagesUsesLabelSelectionForAccountSection(t *testing.T) {
 	assert.Equal(t, "Outlook", service.lastSearch.AccountID)
 	require.Len(t, loaded.messages, 1)
 	assert.Equal(t, "outlook-1", loaded.messages[0].ID)
-	assert.Equal(t, "Outlook", currentMailboxTitle(loaded))
+	assert.Equal(t, "Inbox • Outlook", currentMailboxTitle(loaded))
 }
 
 func TestAccountSelectionShowsOnlyInboxMessagesForThatAccount(t *testing.T) {
 	service := &messageServiceStub{inbox: sampleAccountMessages()}
 	m := testModelWithService(service)
-	m.sidebarItems = []string{"Inbox", "", "Accounts:", "  Outlook", "  Gmail"}
+	m.sidebarItems = []string{"Inbox"}
 	m.accountNames = []string{"Outlook", "Gmail"}
-	m.sidebarCursor = 4
+	m.state = stateList
 
-	cmd := m.fetchMessages()
+	m = updateModel(t, m, keyRune('@'))
+	updated, cmd := updateModelWithCmd(t, m, keyRune('2'))
 	require.NotNil(t, cmd)
-	loaded := updateModel(t, m, cmd())
+	loaded := updateModel(t, updated, cmd())
 
 	assert.Equal(t, "Gmail", service.lastSearch.AccountID)
 	require.Len(t, loaded.messages, 1)
@@ -1599,15 +1739,20 @@ func TestAccountSelectionShowsOnlyInboxMessagesForThatAccount(t *testing.T) {
 func TestAccountScopeCarriesAcrossMailboxSelection(t *testing.T) {
 	service := &messageServiceStub{inbox: sampleAccountMessages()}
 	m := testModelWithService(service)
-	m.sidebarItems = []string{"Inbox", "Sent", "Drafts", "Archive", "Trash", "Spam", "", "Accounts:", "  Outlook", "  Gmail"}
+	m.sidebarItems = []string{"Inbox", "Sent", "Drafts", "Archive", "Trash", "Spam"}
 	m.accountNames = []string{"Outlook", "Gmail"}
-	m.sidebarCursor = 9
+	m.state = stateList
 
-	loaded := updateModel(t, m, m.fetchMessages()())
+	m = updateModel(t, m, keyRune('@'))
+	picked, cmd := updateModelWithCmd(t, m, keyRune('2'))
+	loaded := updateModel(t, picked, cmd())
 	assert.Equal(t, "Gmail", loaded.activeAccountID)
 
-	loaded.sidebarCursor = 1
-	scoped := updateModel(t, loaded, loaded.fetchMessages()())
+	// Inbox → Drafts → Sent in board order.
+	loaded = updateModel(t, loaded, keyRune('2'))
+	switched, cmd := updateModelWithCmd(t, loaded, keyRune('l'))
+	require.NotNil(t, cmd)
+	scoped := updateModel(t, switched, cmd())
 
 	assert.Equal(t, "Gmail", service.lastSearch.AccountID)
 	require.Len(t, scoped.messages, 1)
@@ -1618,15 +1763,28 @@ func TestAccountScopeCarriesAcrossMailboxSelection(t *testing.T) {
 func TestEscClearsActiveAccountScope(t *testing.T) {
 	service := &messageServiceStub{inbox: sampleAccountMessages()}
 	m := testModelWithService(service)
-	m.state = stateSidebar
-	m.sidebarItems = []string{"Inbox", "Sent", "Drafts", "Archive", "Trash", "Spam", "", "Accounts:", "  Outlook", "  Gmail"}
+	m.state = stateList
+	m.sidebarItems = []string{"Inbox", "Sent", "Drafts", "Archive", "Trash", "Spam"}
 	m.accountNames = []string{"Outlook", "Gmail"}
 	m.sidebarCursor = 1
 	m.activeAccountID = "Gmail"
+	m.activeTagID = "work"
+	m.searchQuery = "report"
 
-	updatedAny, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	updated := updatedAny.(Model)
+	// esc clears the search, then the tag, then the account scope.
+	updated, cmd := updateModelWithCmd(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	assert.Empty(t, updated.searchQuery)
+	assert.Equal(t, "work", updated.activeTagID)
+	assert.Equal(t, "Search cleared", updated.statusMessage)
+	require.NotNil(t, cmd)
 
+	updated, cmd = updateModelWithCmd(t, updated, tea.KeyMsg{Type: tea.KeyEsc})
+	assert.Empty(t, updated.activeTagID)
+	assert.Equal(t, "Gmail", updated.activeAccountID)
+	assert.Equal(t, "Tag filter cleared", updated.statusMessage)
+	require.NotNil(t, cmd)
+
+	updated, cmd = updateModelWithCmd(t, updated, tea.KeyMsg{Type: tea.KeyEsc})
 	assert.Empty(t, updated.activeAccountID)
 	assert.Equal(t, "Account scope cleared", updated.statusMessage)
 	require.NotNil(t, cmd)
@@ -1636,19 +1794,23 @@ func TestEscClearsActiveAccountScope(t *testing.T) {
 	assert.Equal(t, "Sent", currentMailboxTitle(reloaded))
 }
 
-func TestTagHotkeySelectsSidebarTagAndLoadsMessages(t *testing.T) {
+func TestPickerTagHotkeySelectsTagAndLoadsMessages(t *testing.T) {
 	service := &messageServiceStub{inbox: []*models.Message{
 		{ID: "github-1", AccountID: "personal", Subject: "GitHub alert", Labels: []string{"inbox", "github"}},
 		{ID: "work-1", AccountID: "personal", Subject: "Work update", Labels: []string{"inbox", "work"}},
 	}}
 	m := testModelWithService(service)
-	m.state = stateSidebar
+	m.state = stateList
 
-	updatedAny, cmd := m.Update(keyRune('g'))
-	updated := updatedAny.(Model)
+	// Outside the picker g is a motion, never a tag.
+	assert.Empty(t, updateModel(t, m, keyRune('g')).activeTagID)
+
+	m = updateModel(t, m, keyRune('@'))
+	updated, cmd := updateModelWithCmd(t, m, keyRune('g'))
 
 	assert.Equal(t, "github", updated.activeTagID)
 	assert.Equal(t, "Tag selected: github", updated.statusMessage)
+	assert.False(t, updated.pickerOpen)
 	require.NotNil(t, cmd)
 
 	loaded := updateModel(t, updated, cmd())
@@ -1658,59 +1820,76 @@ func TestTagHotkeySelectsSidebarTagAndLoadsMessages(t *testing.T) {
 	require.Len(t, loaded.messages, 1)
 	assert.Equal(t, "github-1", loaded.messages[0].ID)
 	assert.Equal(t, "github", currentMailboxTitle(loaded))
-	assert.Contains(t, renderSidebar(loaded, 24, 18), "> [G] github")
+	loaded.width, loaded.height = 160, 30
+	assert.Contains(t, strings.Split(ansi.Strip(renderHeader(loaded, 160)), "\n")[0], "#github ▾")
 }
 
-func TestSidebarArrowNavigationMovesIntoAndOutOfTags(t *testing.T) {
+func TestPickerArrowNavigationMovesIntoAndOutOfTags(t *testing.T) {
 	service := &messageServiceStub{inbox: []*models.Message{
 		{ID: "github-1", AccountID: "personal", Subject: "GitHub alert", Labels: []string{"inbox", "github"}},
 		{ID: "work-1", AccountID: "personal", Subject: "Work update", Labels: []string{"inbox", "work"}},
 	}}
 	m := testModelWithService(service)
-	m.state = stateSidebar
-	m.sidebarCursor = len(m.sidebarItems) - 1
+	m.state = stateList
 
-	updatedAny, cmd := m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	updated := updatedAny.(Model)
+	// Picker rows: All accounts, personal, work, #github, #work.
+	m = updateModel(t, m, keyRune('@'))
+	for range 3 {
+		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyDown})
+	}
+	updated, cmd := updateModelWithCmd(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 	require.NotNil(t, cmd)
 	loaded := updateModel(t, updated, cmd())
-
 	assert.Equal(t, "github", loaded.activeTagID)
 	assert.Equal(t, []string{"github"}, service.lastSearch.Labels)
 
-	updatedAny, cmd = loaded.Update(tea.KeyMsg{Type: tea.KeyDown})
-	updated = updatedAny.(Model)
+	loaded = updateModel(t, loaded, keyRune('@'))
+	assert.Equal(t, 3, loaded.pickerCursor, "the cursor starts on the active tag")
+	loaded = updateModel(t, loaded, tea.KeyMsg{Type: tea.KeyDown})
+	updated, cmd = updateModelWithCmd(t, loaded, tea.KeyMsg{Type: tea.KeyEnter})
 	require.NotNil(t, cmd)
 	loaded = updateModel(t, updated, cmd())
-
 	assert.Equal(t, "work", loaded.activeTagID)
 	assert.Equal(t, []string{"work"}, service.lastSearch.Labels)
 
-	updatedAny, cmd = loaded.Update(tea.KeyMsg{Type: tea.KeyUp})
-	updated = updatedAny.(Model)
+	// Choosing the active tag again clears it.
+	loaded = updateModel(t, loaded, keyRune('@'))
+	updated, cmd = updateModelWithCmd(t, loaded, tea.KeyMsg{Type: tea.KeyEnter})
 	require.NotNil(t, cmd)
-	loaded = updateModel(t, updated, cmd())
-
-	assert.Equal(t, "github", loaded.activeTagID)
-
-	updatedAny, cmd = loaded.Update(tea.KeyMsg{Type: tea.KeyUp})
-	updated = updatedAny.(Model)
-	require.NotNil(t, cmd)
-	loaded = updateModel(t, updated, cmd())
-
-	assert.Empty(t, loaded.activeTagID)
-	assert.Equal(t, len(loaded.sidebarItems)-1, loaded.sidebarCursor)
+	assert.Empty(t, updated.activeTagID)
+	assert.Equal(t, "Tag filter cleared", updated.statusMessage)
+	assert.Equal(t, "Inbox", updated.currentFolder())
 }
 
-func TestMessagesLoadedSetsEmptyMailboxStatus(t *testing.T) {
+// TestMessagesLoadedEmptyMailboxSaysItOnce: the list body says the view is
+// empty; the status does not repeat it, the column header is not drawn over
+// nothing, and the key line offers only keys that work without a message.
+func TestMessagesLoadedEmptyMailboxSaysItOnce(t *testing.T) {
 	m := testModel()
+	m.width, m.height = 160, 36
 	m.statusError = false
 
 	updated, _ := m.Update(messagesLoadedMsg{})
 	model := updated.(Model)
 
-	assert.Equal(t, "No messages found", model.statusMessage)
+	assert.Empty(t, model.statusMessage)
 	assert.False(t, model.statusError)
+	view := ansi.Strip(model.View())
+	assert.Equal(t, 1, strings.Count(view, "No messages"), view)
+	assert.NotContains(t, view, "subject", "no column header over an empty list")
+	keys := lastRow(view)
+	assert.True(t, strings.HasPrefix(keys, " tab mailbox   ctrl+r sync   "), keys)
+	assert.Contains(t, keys, "? help")
+	for _, gone := range []string{"enter read", "r reply", "a archive", "space preview"} {
+		assert.NotContains(t, keys, gone)
+	}
+
+	// Narrow: the hint wraps whole while there is room for it.
+	model.width, model.height = 40, 20
+	assert.Contains(t, ansi.Strip(model.View()), "   mailbox.")
+	lines := renderEmptyList(model, 40, 2)
+	require.Len(t, lines, 2)
+	assert.True(t, strings.HasSuffix(strings.TrimRight(ansi.Strip(lines[1]), " "), "…"), "a hint with no row left is cut with …: %q", ansi.Strip(lines[1]))
 }
 
 func TestMessagesLoadedKeepsErrorStatus(t *testing.T) {
@@ -1857,29 +2036,6 @@ func TestQuitCommandBlockedByDirtyComposeState(t *testing.T) {
 	assert.True(t, run.statusError)
 }
 
-func TestSidebarNavigationKeysWinOverTagHotkeys(t *testing.T) {
-	service := &messageServiceStub{inbox: []*models.Message{
-		{ID: "learning-1", AccountID: "personal", Subject: "Course", Labels: []string{"inbox", "learning"}},
-		{ID: "junk-1", AccountID: "personal", Subject: "Junk-ish", Labels: []string{"inbox", "journal"}},
-	}}
-	m := testModelWithService(service)
-	m.allMessages = service.inbox
-	m.sidebarTagSource = service.inbox
-	m.state = stateSidebar
-
-	// l is bound to Right, so it must move focus to the list, not pick the l-tag.
-	updated := updateModel(t, m, keyRune('l'))
-	assert.Empty(t, updated.activeTagID)
-	assert.Equal(t, stateList, updated.state)
-
-	// j is bound to Down, so it must move the sidebar cursor, not pick the j-tag.
-	m.state = stateSidebar
-	updated = updateModel(t, m, keyRune('j'))
-	assert.Empty(t, updated.activeTagID)
-	assert.Equal(t, stateSidebar, updated.state)
-	assert.Equal(t, 1, updated.sidebarCursor)
-}
-
 func TestEscOnUnsavedComposeWarnsBeforeDiscarding(t *testing.T) {
 	service := &messageServiceStub{inbox: sampleMessages()}
 	m := testModelWithService(service)
@@ -1916,6 +2072,28 @@ func TestNonEscKeyDisarmsComposeDiscard(t *testing.T) {
 	updated = updateModel(t, updated, tea.KeyMsg{Type: tea.KeyEsc})
 	assert.Equal(t, stateCompose, updated.state, "first esc after disarm must warn again")
 	assert.Contains(t, updated.statusMessage, "Unsaved draft")
+
+	// A key compose does not act on in normal mode disarms it too.
+	for _, r := range []rune{'x', 'z', 'n', 'w'} {
+		require.True(t, updated.composeDiscardArmed)
+		updated = updateModel(t, updated, keyRune(r))
+		assert.False(t, updated.composeDiscardArmed, "%q must disarm the discard", r)
+		updated = updateModel(t, updated, tea.KeyMsg{Type: tea.KeyEsc})
+		assert.Equal(t, stateCompose, updated.state, "esc after %q must warn again, not discard", r)
+	}
+}
+
+func TestComposePendingMotionDroppedOnUnhandledKey(t *testing.T) {
+	m := testModel()
+	m.enterComposeState(&models.Message{To: []string{"user@example.com"}, Subject: "Hello", Body: "Body"}, focusSubject)
+	m.composeEditing = false
+
+	m = updateModel(t, m, keyRune('g'))
+	require.Equal(t, "g", m.pendingMotion)
+	m = updateModel(t, m, keyRune('x'))
+	assert.Empty(t, m.pendingMotion, "a key between the two g's drops the chord")
+	m = updateModel(t, m, keyRune('g'))
+	assert.Equal(t, focusSubject, m.focusIndex, "g x g must not jump to the first field")
 }
 
 func TestGotoChordsSwitchMailbox(t *testing.T) {
@@ -2251,17 +2429,18 @@ func TestVisualModeBlocksEnterAndCompose(t *testing.T) {
 	m := visualTestModel(service)
 
 	updated := updateModel(t, m, keyRune('V'))
-	for _, blocked := range []tea.KeyMsg{{Type: tea.KeyEnter}, keyRune('c'), keyRune('r')} {
+	for _, blocked := range []tea.KeyMsg{{Type: tea.KeyEnter}, keyRune('c'), keyRune('r'), {Type: tea.KeySpace, Runes: []rune{' '}}} {
 		updated = updateModel(t, updated, blocked)
 		assert.Equal(t, stateList, updated.state)
 		assert.True(t, updated.visualActive)
+		assert.False(t, updated.previewOpen, "space does not open D in visual mode")
 	}
 	assert.Nil(t, updated.activeDraft)
 }
 
 func TestVisualModeUnavailableOutsideList(t *testing.T) {
 	service := &messageServiceStub{inbox: visualTestMessages()}
-	for _, state := range []SessionState{stateSidebar, stateContent} {
+	for _, state := range []SessionState{stateContent} {
 		m := visualTestModel(service)
 		m.state = state
 		updated := updateModel(t, m, keyRune('V'))
@@ -2439,30 +2618,79 @@ func TestCommandQOutsideComposeQuits(t *testing.T) {
 	assert.Equal(t, tea.Quit(), cmd())
 }
 
-func TestCtrlHCyclesFocusThroughPanes(t *testing.T) {
-	service := &messageServiceStub{inbox: sampleMessages()}
-	m := testModelWithService(service)
-	m.messages = service.inbox
-	m.state = stateSidebar
-
-	updated, cmd := updateModelWithCmd(t, m, tea.KeyMsg{Type: tea.KeyCtrlH})
-	assert.Equal(t, stateList, updated.state, "sidebar -> list")
-	require.NotNil(t, cmd, "entering the list must reload messages")
-
-	updated = updateModel(t, updated, tea.KeyMsg{Type: tea.KeyCtrlH})
-	assert.Equal(t, stateContent, updated.state, "list -> reader")
-
-	updated = updateModel(t, updated, tea.KeyMsg{Type: tea.KeyCtrlH})
-	assert.Equal(t, stateSidebar, updated.state, "reader -> sidebar (wrap)")
-}
-
-func TestCtrlHInVisualModeStaysInList(t *testing.T) {
+func TestCtrlHDoesNothing(t *testing.T) {
 	service := &messageServiceStub{inbox: visualTestMessages()}
 	m := visualTestModel(service)
 
+	for _, state := range []SessionState{stateList, stateContent} {
+		m.state = state
+		updated, cmd := updateModelWithCmd(t, m, tea.KeyMsg{Type: tea.KeyCtrlH})
+		assert.Equal(t, state, updated.state, "ctrl+h is unbound (D14)")
+		assert.Nil(t, cmd)
+	}
+
+	m.state = stateList
 	updated := updateModel(t, m, keyRune('V'))
 	updated = updateModel(t, updated, tea.KeyMsg{Type: tea.KeyCtrlH})
-
-	assert.Equal(t, stateList, updated.state, "visual selection must not lose the list pane")
+	assert.Equal(t, stateList, updated.state, "visual selection must not lose the list")
 	assert.True(t, updated.visualActive)
+}
+
+// TestDeletingTheLastMessageLandsOnTheOneAbove: deep in a paged list (pages
+// pulled in by scrolling), deleting the bottom message puts the cursor on
+// the message above it, also after the reload; before, the reload fetched
+// only the first page, missed that message and sent the cursor to the top.
+func TestDeletingTheLastMessageLandsOnTheOneAbove(t *testing.T) {
+	inbox := manyDraftMessages(25)
+	for _, msg := range inbox {
+		msg.IsDraft = false
+		msg.Labels = []string{"inbox"}
+	}
+	service := &messageServiceStub{inbox: inbox}
+	m := testModelWithService(service)
+	m.config = &config.Config{TUI: config.TUIConfig{ListPageSize: 10}}
+	m.width, m.height = 120, 30
+	m.fetchOffset = len(inbox) // three pages scrolled in
+	m.listCursor = len(inbox) - 1
+	above := inbox[len(inbox)-2].ID
+
+	m, cmd := updateModelWithCmd(t, m, keyRune('d'))
+	require.Equal(t, above, m.currentMessageID(), "the cursor steps up at once")
+	var loaded bool
+	for _, msg := range drainCmd(t, cmd) {
+		if page, ok := msg.(messagesLoadedMsg); ok {
+			loaded = true
+			m = updateModel(t, m, page)
+		}
+	}
+	require.True(t, loaded, "the delete reloads the list")
+	assert.Equal(t, above, m.currentMessageID(), "and stays there after the reload")
+	assert.Len(t, m.messages, len(inbox)-1, "every scrolled-in message is reloaded")
+	assert.GreaterOrEqual(t, service.lastSearch.Limit, len(inbox)-1)
+
+	// Undo brings the last message back, below everything loaded: the reload
+	// reaches it and the cursor returns to it.
+	m, cmd = updateModelWithCmd(t, m, keyRune('u'))
+	loaded = false
+	for _, msg := range drainCmd(t, cmd) {
+		if page, ok := msg.(messagesLoadedMsg); ok {
+			loaded = true
+			m = updateModel(t, m, page)
+		}
+	}
+	require.True(t, loaded, "the undo reloads the list")
+	assert.Len(t, m.messages, len(inbox), "the restored message is in the list")
+	assert.Equal(t, inbox[len(inbox)-1].ID, m.currentMessageID(), "and the cursor is on it")
+}
+
+// TestReloadKeepsThePlaceWhenTheMessageIsGone: a reload around a message
+// that has left the view keeps the cursor's place instead of the top.
+func TestReloadKeepsThePlaceWhenTheMessageIsGone(t *testing.T) {
+	inbox := manyDraftMessages(5)
+	service := &messageServiceStub{inbox: inbox}
+	m := testModelWithService(service)
+	m.listCursor = 2
+	page := messagesLoadedMsg{messages: inbox[:4], targetCursor: 2, targetID: "gone"}
+	m = updateModel(t, m, page)
+	assert.Equal(t, 2, m.listCursor)
 }

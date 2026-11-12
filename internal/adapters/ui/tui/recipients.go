@@ -5,6 +5,8 @@ import (
 	"net/mail"
 	"strings"
 	"unicode"
+
+	"github.com/charmbracelet/bubbles/textinput"
 )
 
 // knownAddressLimit bounds the completion candidates kept per compose session.
@@ -38,10 +40,11 @@ func recipientToken(value string) string {
 // typed — matching the start of the address or of a word in the name — minus
 // the ones already on the line and the user's own.
 func (m Model) recipientSuggestions() []string {
-	if !m.composeEditing || m.focusIndex != 1 {
+	input, ok := m.recipientInput()
+	if !ok {
 		return nil
 	}
-	token := strings.ToLower(recipientToken(m.toInput.Value()))
+	token := strings.ToLower(recipientToken(input.Value()))
 	if token == "" {
 		return nil
 	}
@@ -81,11 +84,29 @@ func completes(address *mail.Address, token string) bool {
 	return false
 }
 
+// recipientInput is the recipient field being typed into (to or cc), the
+// fields completion works on.
+func (m Model) recipientInput() (*textinput.Model, bool) {
+	if !m.composeEditing || m.state != stateCompose {
+		return nil, false
+	}
+	switch m.focusIndex {
+	case focusTo:
+		return &m.toInput, true
+	case focusCc:
+		return &m.ccInput, true
+	}
+	return nil, false
+}
+
+// activeDraftRecipients are the addresses already on the to and cc lines.
 func (m Model) activeDraftRecipients() []string {
 	var addresses []string
-	for raw := range strings.SplitSeq(m.toInput.Value(), ",") {
-		if parsed, err := mail.ParseAddress(strings.TrimSpace(raw)); err == nil {
-			addresses = append(addresses, parsed.Address)
+	for _, line := range []string{m.toInput.Value(), m.ccInput.Value()} {
+		for raw := range strings.SplitSeq(line, ",") {
+			if parsed, err := mail.ParseAddress(strings.TrimSpace(raw)); err == nil {
+				addresses = append(addresses, parsed.Address)
+			}
 		}
 	}
 	return addresses
@@ -98,24 +119,26 @@ func (m *Model) completeRecipient() bool {
 	if len(suggestions) == 0 {
 		return false
 	}
-	value := m.toInput.Value()
+	input := &m.toInput
+	if m.focusIndex == focusCc {
+		input = &m.ccInput
+	}
+	value := input.Value()
 	prefix := ""
 	if comma := strings.LastIndex(value, ","); comma >= 0 {
 		prefix = strings.TrimRight(value[:comma+1], " ") + " "
 	}
-	m.toInput.SetValue(prefix + suggestions[0] + ", ")
-	m.toInput.CursorEnd()
-	if m.activeDraft != nil {
-		m.activeDraft.To = trimRecipients(strings.Split(m.toInput.Value(), ","))
-	}
+	input.SetValue(prefix + suggestions[0] + ", ")
+	input.CursorEnd()
+	m.syncRecipientFields()
 	return true
 }
 
-// recipientHint renders the suggestions for the compose hint row.
-func (m Model) recipientHint() string {
-	suggestions := m.recipientSuggestions()
-	if len(suggestions) == 0 {
-		return ""
+// syncRecipientFields copies the to and cc lines into the active draft.
+func (m *Model) syncRecipientFields() {
+	if m.activeDraft == nil {
+		return
 	}
-	return "tab " + strings.Join(suggestions, " · ")
+	m.activeDraft.To = trimRecipients(strings.Split(m.toInput.Value(), ","))
+	m.activeDraft.Cc = trimRecipients(strings.Split(m.ccInput.Value(), ","))
 }

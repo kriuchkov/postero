@@ -1,123 +1,134 @@
 package tui
 
 import (
+	"strings"
+
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
-const (
-	minSidebarWidth = 16
-	maxSidebarWidth = 22
-	minListWidth    = 34
-	maxListWidth    = 46
-	minContentWidth = 40
-)
-
+// View draws the screen top-down: the two header rows (tabs and ruler), the
+// body, and the key line on the last row. Setup keeps its own screen.
 func (m Model) View() string {
 	if m.state == stateSetup {
 		return renderSetupView(m)
 	}
-	// Layout is composed top-down: header, three-pane body, then footer.
 	if m.width == 0 || m.height == 0 {
 		return "Initialising..."
 	}
 
-	header := renderHeader(m, m.width)
-	headerHeight := max(lipgloss.Height(header), 1)
-
-	footer := renderFooter(m, m.width)
-	footerHeight := max(lipgloss.Height(footer), 1)
-
-	mainHeight := max(m.height-headerHeight-footerHeight, 0)
-	paneFrameHeight := m.styles.Sidebar.GetVerticalFrameSize()
-	if listFrameHeight := m.styles.List.GetVerticalFrameSize(); listFrameHeight > paneFrameHeight {
-		paneFrameHeight = listFrameHeight
+	w, h := m.width, m.height
+	var root string
+	if m.state == stateCompose {
+		// W is one full-screen frame: header, fields, body, AI block, keys.
+		root = renderCompose(m)
+	} else {
+		rows := make([]string, 0, 3)
+		rows = append(rows, fitBlock(renderHeader(m, w), w, min(headerRows, h)))
+		if body := bodyRows(m); body > 0 {
+			rows = append(rows, fitBlock(renderBody(m, w, body), w, body))
+		}
+		if h > headerRows {
+			rows = append(rows, fitBlock(renderKeyLine(m, w), w, 1))
+		}
+		root = strings.Join(rows, "\n")
 	}
-	if contentFrameHeight := m.styles.Content.GetVerticalFrameSize(); contentFrameHeight > paneFrameHeight {
-		paneFrameHeight = contentFrameHeight
+
+	// Safety net: never emit more than the terminal can show. The parts above
+	// are cut to exactly m.width×m.height, but a pathologically small terminal
+	// must degrade by clipping, not by wrapping into a garbled screen.
+	screen := lipgloss.NewStyle().MaxWidth(w).MaxHeight(h).Render(root)
+	if m.previewOpen && m.state == stateList {
+		// D sits over the dimmed list, under every other overlay.
+		screen = m.renderPreviewScreen(screen)
 	}
-	paneHeight := max(mainHeight-paneFrameHeight, 0)
-
-	sidebarWidth, listWidth, contentWidth := paneWidths(m, m.width)
-
-	sidebar := renderSidebar(m, sidebarWidth, paneHeight)
-	list := renderList(m, listWidth, paneHeight)
-	content := renderContent(m, contentWidth, paneHeight)
-
-	main := lipgloss.JoinHorizontal(
-		lipgloss.Top,
-		sidebar,
-		list,
-		content,
-	)
-
-	root := lipgloss.JoinVertical(
-		lipgloss.Left,
-		header,
-		main,
-		footer,
-	)
-
-	// Safety net: never emit more than the terminal can show. The layout math
-	// above targets exactly m.width×m.height, but a pathologically small terminal
-	// (or an unexpectedly tall pane) must degrade by clipping, not by wrapping into
-	// a garbled screen.
-	screen := lipgloss.NewStyle().MaxWidth(m.width).MaxHeight(m.height).Render(root)
-	if m.aiPromptActive {
-		screen = overlayCenter(screen, m.renderAIReplyPopup(), m.width, m.height)
+	if m.pickerOpen {
+		// The picker hangs under the chip: top on row 2, right border on col W−2.
+		if box, boxWidth := m.renderPicker(); box != "" {
+			screen = overlayAt(screen, box, pickerTop, max(w-1-boxWidth, 0))
+		}
+	}
+	if m.helpOpen {
+		// Help sits in the D frame, below the header and above the key line.
+		if box := m.renderHelp(); box != "" {
+			// Like D, the window sits over a dimmed backdrop (D27); the key
+			// line, which describes the help, keeps its colours.
+			g := helpLayout(m)
+			screen = overlayAt(m.dimScreen(padRows(screen, w, h), h > headerRows), box, g.top, g.left)
+		}
 	}
 	if m.linkPanelActive {
-		screen = overlayCenter(screen, m.renderLinkPanel(), m.width, m.height)
+		screen = overlayCenter(screen, m.renderLinkPanel(), w, h)
 	}
 	if m.attachmentPanelActive {
-		screen = overlayCenter(screen, m.renderAttachmentPanel(), m.width, m.height)
+		screen = overlayCenter(screen, m.renderAttachmentPanel(), w, h)
 	}
 	if m.choice != nil {
-		screen = overlayCenter(screen, m.renderChoice(), m.width, m.height)
+		screen = overlayCenter(screen, m.renderChoice(), w, h)
 	}
 	if m.agentPanel.active {
-		screen = overlayCenter(screen, m.renderAgentPanel(), m.width, m.height)
+		screen = overlayCenter(screen, m.renderAgentPanel(), w, h)
 	}
-	return screen
+	previewKeys := false
+	if m.previewOpen && m.state == stateList {
+		g := previewGeom(m)
+		previewKeys = g.showKey && previewCoversKeyLine(m, g)
+	}
+	if panelLayerActive(m) && !m.commandActive && h > headerRows && !previewKeys {
+		// The key line describes the window on top, over D and W too. When
+		// D covers row H−1 the keys go in D's key row (previewKeyRow), so
+		// D's bottom border stays.
+		lines := strings.Split(padRows(screen, w, h), "\n")
+		lines[h-1] = fitBlock(renderKeyLine(m, w), w, 1)
+		screen = strings.Join(lines, "\n")
+	}
+	return clipLines(screen, w)
 }
 
-// paneFrameWidth is the total horizontal space the three pane styles spend on
-// borders and padding — it must be reserved before dividing the remaining width,
-// or the rendered panes (content + frame) overflow the terminal.
-func paneFrameWidth(m Model) int {
-	return m.styles.Sidebar.GetHorizontalFrameSize() +
-		m.styles.List.GetHorizontalFrameSize() +
-		m.styles.Content.GetHorizontalFrameSize()
-}
-
-func paneWidths(m Model, totalWidth int) (int, int, int) {
-	availableWidth := max(totalWidth-paneFrameWidth(m), minSidebarWidth+minListWidth+minContentWidth)
-
-	sidebarWidth := clampInt(int(float64(totalWidth)*0.18), minSidebarWidth, maxSidebarWidth)
-	remainingWidth := availableWidth - sidebarWidth
-	listWidth := clampInt(int(float64(remainingWidth)*0.38), minListWidth, maxListWidth)
-	contentWidth := availableWidth - sidebarWidth - listWidth
-
-	if contentWidth < minContentWidth {
-		listWidth -= minContentWidth - contentWidth
-		if listWidth < minListWidth {
-			sidebarWidth -= minListWidth - listWidth
-			listWidth = minListWidth
-			if sidebarWidth < minSidebarWidth {
-				sidebarWidth = minSidebarWidth
-			}
+// clipLines cuts every line of screen to width cells, so an overlay wider
+// than a tiny terminal never makes a row wider than the screen.
+func clipLines(screen string, width int) string {
+	lines := strings.Split(screen, "\n")
+	for index, line := range lines {
+		if lipgloss.Width(line) > width {
+			lines[index] = ansi.Truncate(line, width, "")
 		}
-		contentWidth = availableWidth - sidebarWidth - listWidth
 	}
-
-	return sidebarWidth, listWidth, contentWidth
+	return strings.Join(lines, "\n")
 }
 
-func clampInt(value, minValue, maxValue int) int {
-	if value < minValue {
-		return minValue
+// renderBody is the part between the header and the key line: the list in
+// B or the reader, each at full width.
+func renderBody(m Model, width, height int) string {
+	switch m.state {
+	case stateContent:
+		return renderContent(m, width, height)
+	case stateList, stateSetup, stateCompose:
 	}
-	if value > maxValue {
-		return maxValue
+	return renderBrowseBody(m, width, height)
+}
+
+// renderBrowseBody is B's body in browseLayout's rows: the blank row 2, the
+// list (with the column header at ≥ 120), a blank row and the focus box, and
+// the blank row above the key line.
+func renderBrowseBody(m Model, width, height int) string {
+	g := browseLayout(m)
+	parts := make([]string, 0, 5)
+	listRows := g.listRows
+	if g.colHeader {
+		listRows++
 	}
-	return value
+	if above := g.listTop - headerRows - (listRows - g.listRows); above > 0 {
+		parts = append(parts, fitBlock("", width, above))
+	}
+	if listRows > 0 {
+		parts = append(parts, renderList(m, width, listRows))
+	}
+	if g.blankAboveFocus {
+		parts = append(parts, fitBlock("", width, 1))
+	}
+	if g.focusRows > 0 {
+		parts = append(parts, fitBlock(renderFocusBox(m, width, g.focusRows), width, g.focusRows))
+	}
+	return fitBlock(strings.Join(parts, "\n"), width, height)
 }

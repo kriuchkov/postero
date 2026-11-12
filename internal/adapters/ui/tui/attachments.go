@@ -20,12 +20,18 @@ import (
 // maxTextPreviewBytes bounds a text attachment shown in the reader.
 const maxTextPreviewBytes = 512 << 10
 
-// attachmentPreview is a text attachment shown in the reader in place of the
-// message it belongs to.
+// attachmentPreview is a text attachment (or a decryption) shown in the
+// reader in place of the message it belongs to.
 type attachmentPreview struct {
 	messageID string
 	name      string
-	doc       *maildoc.Document
+	// doc is what the reader shows: the attachment, or the decrypted text
+	// under its notice.
+	doc *maildoc.Document
+	// body is the message's own text when the preview is a decryption (no
+	// notice), which B's focus box excerpts; nil for an attachment, which
+	// belongs to the reader only.
+	body *maildoc.Document
 }
 
 // openAttachmentPanel lists the files attached to the selected message.
@@ -126,6 +132,13 @@ func (m Model) openAttachment(attachment *models.Attachment) (Model, tea.Cmd) {
 			}},
 		}}, doc.Blocks...)
 		m.preview = &attachmentPreview{messageID: m.currentMessageID(), name: attachment.Filename, doc: doc}
+		if m.state == stateList {
+			// B (and D over it) has no reader pane: the text shows in R,
+			// where esc goes back to the message.
+			m.closePreview()
+			m.state = stateContent
+			m.markSelectedMessageRead(context.Background())
+		}
 		m.syncContentViewport(true)
 		return m, nil
 	case attachmentHTML:
@@ -136,7 +149,7 @@ func (m Model) openAttachment(attachment *models.Attachment) (Model, tea.Cmd) {
 		m.choice = &choicePrompt{
 			title: "Open " + attachment.Filename,
 			lines: []string{
-				"It opens in your default app for " + strings.ToUpper(strings.TrimPrefix(filepath.Ext(attachment.Filename), ".")) + " files (" + sizeLabel(len(attachment.Data)) + ").",
+				"It opens in your default app for " + strings.ToUpper(strings.TrimPrefix(filepath.Ext(attachment.Filename), ".")) + " files (" + sizeLabel(attachmentSize(attachment)) + ").",
 				"Attachments come from the sender; open only what you expect.",
 			},
 			options: []choiceOption{{key: 'y', label: "open", run: func(m Model) (Model, tea.Cmd) {
@@ -180,39 +193,33 @@ func sizeLabel(bytes int) string {
 	}
 }
 
-// renderAttachmentPanel draws the attachment list as a modal.
+// renderAttachmentPanel draws the attachment list as a window in the D frame
+// language: an accent frame with no fill and the FILES heading with its
+// count. Its keys are on the key line (panelKeyItems).
 func (m Model) renderAttachmentPanel() string {
 	p := m.styles.Palette
-	boxWidth := clampInt(m.width-8, 44, 90)
-	contentWidth := max(boxWidth-2, 24)
-	inner := contentWidth - 4
-	surface := lipgloss.NewStyle().Background(p.Surface)
-	row := surface.Width(contentWidth)
-	margin := "  "
-	blank := row.Render("")
+	width := panelWidth(m.width, 90)
+	inner := max(width-4, 1)
+	text := lipgloss.NewStyle().Foreground(p.Text)
+	selected := lipgloss.NewStyle().Foreground(p.Highlight).Bold(true)
+	muted := lipgloss.NewStyle().Foreground(p.SubText)
 
-	rows := []string{blank, row.Foreground(p.Highlight).Bold(true).Render(margin + "Attachments (" + strconv.Itoa(len(m.attachments)) + ")"), blank}
-	visible := max(min(len(m.attachments), m.height-12), 1)
+	rows := []string{readerSectionTitle(m, "FILES", len(m.attachments), inner), ""}
+	visible := max(min(len(m.attachments), m.height-10), 1)
 	first := clampInt(m.attachmentCursor-visible/2, 0, max(len(m.attachments)-visible, 0))
 	for i := first; i < first+visible && i < len(m.attachments); i++ {
 		attachment := m.attachments[i]
-		lead, style := "  ", row.Foreground(p.Text)
+		lead, style := "  ", text
 		if i == m.attachmentCursor {
-			lead, style = "› ", row.Foreground(p.Highlight).Bold(true)
+			lead, style = "› ", selected
 		}
-		note := sizeLabel(len(attachment.Data))
+		note := sizeLabel(attachmentSize(attachment))
 		if classifyAttachment(attachment) == attachmentRefused {
-			note += " · save only"
+			note += " " + glyphDot + " save only"
 		}
-		name := truncateText(attachment.Filename, max(inner-lipgloss.Width(note)-4, 8))
+		name := truncateText(sanitizeCellText(attachment.Filename), max(inner-lipgloss.Width(note)-4, 4))
 		gap := max(inner-lipgloss.Width(lead+name)-lipgloss.Width(note), 1)
-		rows = append(rows, style.Render(margin+lead+name+strings.Repeat(" ", gap)+note))
+		rows = append(rows, style.Render(lead+name)+strings.Repeat(" ", gap)+muted.Render(note))
 	}
-	rows = append(rows, blank, row.Foreground(p.SubText).Render(margin+"enter open  ·  s save  ·  esc close"), blank)
-
-	return lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(p.Primary).
-		BorderBackground(p.Surface).
-		Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
+	return m.accentFrame(rows, width, "")
 }

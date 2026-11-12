@@ -126,6 +126,62 @@ func TestLoadConfigAppliesTUIOverrides(t *testing.T) {
 	assert.Equal(t, 80, cfg.TUI.LoadingTickMS)
 }
 
+func TestThemeConfigReadsNewKeys(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+
+	configDir := t.TempDir()
+	t.Setenv("POSTERO_CONFIG_DIR", configDir)
+
+	content := []byte(`theme:
+  text: "#cdd6f4"
+  ok: "#a6e3a1"
+  danger: "#f38ba8"
+  snooze: "#fab387"
+  tag: "#cba6f7"
+  accounts: ["#94e2d5", "#f5c2e7", "#89dceb"]
+`)
+	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.yaml"), content, 0o600))
+
+	cfg, err := LoadConfig()
+	require.NoError(t, err)
+
+	assert.Equal(t, "#cdd6f4", cfg.Theme.Text)
+	assert.Equal(t, "#a6e3a1", cfg.Theme.OK)
+	assert.Equal(t, "#f38ba8", cfg.Theme.Danger)
+	assert.Equal(t, "#fab387", cfg.Theme.Snooze)
+	assert.Equal(t, "#cba6f7", cfg.Theme.Tag)
+	assert.Equal(t, []string{"#94e2d5", "#f5c2e7", "#89dceb"}, cfg.Theme.Accounts)
+}
+
+func TestDefaultConfigDoesNotWriteThemeColours(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+
+	configDir := t.TempDir()
+	t.Setenv("POSTERO_CONFIG_DIR", configDir)
+
+	cfg, err := LoadConfig()
+	require.NoError(t, err)
+
+	// Unset colours let the TUI fall back to its built-in palette.
+	assert.Equal(t, "dark", cfg.Theme.Name)
+	assert.Empty(t, cfg.Theme.Primary)
+	assert.Empty(t, cfg.Theme.Secondary)
+	assert.Empty(t, cfg.Theme.Text)
+	assert.Empty(t, cfg.Theme.SubText)
+	assert.Empty(t, cfg.Theme.Highlight)
+	assert.Empty(t, cfg.Theme.Faint)
+	assert.Empty(t, cfg.Theme.Accounts)
+
+	content, err := os.ReadFile(filepath.Join(configDir, "config.yaml"))
+	require.NoError(t, err)
+	assert.Contains(t, string(content), "name: dark")
+	for _, legacy := range []string{"#FF00FF", "#00FFFF", "#F6F6F6", "#B8B8B8", "#FFFFFF", "#4A4A4A"} {
+		assert.NotContains(t, string(content), legacy, "theme colours must not be written into a new config file")
+	}
+}
+
 func TestLoadConfigAppliesTUIEnvOverrides(t *testing.T) {
 	viper.Reset()
 	t.Cleanup(viper.Reset)

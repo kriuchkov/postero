@@ -208,6 +208,7 @@ func (m *MockRepository) Search(_ context.Context, criteria models.SearchCriteri
 		}
 
 		if match {
+			msg.AttachmentSummary = models.SummarizeAttachments(msg.Attachments)
 			results = append(results, msg)
 		}
 	}

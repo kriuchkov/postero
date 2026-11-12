@@ -95,7 +95,7 @@ Features include:
 - **Fast search and MIME filters** - Keyboard-centric navigation with configurable HTML-to-text rendering
 - **Safe HTML reading** - Structure without the risks: no remote images, hidden text dropped, phishing-style links flagged, and a sanitized browser view — see [Reading HTML Mail](#reading-html-mail)
 - **Interactive TUI** - Bubble Tea based workflow for inboxes, drafts, attachments, focused reading, and vim-style navigation
-- **Keyboard-first workflow** - Built-in shortcuts for triage, search, compose, and pane navigation
+- **Keyboard-first workflow** - Built-in shortcuts for triage, search, compose, and folder tabs
 - **Account-aware mail flow** - Per-account sync, compose, reply, and send flows from CLI and TUI
 - **Composable drafts and attachments** - Save drafts locally, inspect attachments, and download them from the TUI
 - **Inbox digest** - `pstr digest` summarizes unread mail through your AI template and says what needs a reply — with email treated as untrusted input, see [Inbox digest](#inbox-digest)
@@ -183,20 +183,24 @@ pstr reply ai msg-001 --template reply-default --instruction "Politely accept an
 
 ## Navigation
 
-The TUI is keyboard-first and now supports vim-style movement across the sidebar, message list, reader pane, and composer.
+The TUI is keyboard-first with vim-style movement. Folders are tabs across the top of the screen, the message list fills the window under them, and the last row lists the keys of what you are looking at.
 
 ### Global Movement
 
-- `h` / `l` or `←` / `→` - Move focus between sidebar, message list, and reader pane
-- `Ctrl+h` - Cycle focus through sidebar → list → reader and back around
-- `j` / `k` or `↓` / `↑` - Move within the active pane
+- `Tab` / `Shift+Tab`, `l` / `h` or `→` / `←` - Switch to the next or previous folder tab (the account and tag filter carry over; a count such as `3l` moves several tabs)
+- `Enter` - Read the selected message full screen (or edit the selected draft); `h`, `←` or `Esc` goes back to the list
+- `Space` - Preview the selected message over the list: `↑` / `↓` scroll its text, `j` / `k` step to the neighbouring messages, `Enter` reads it full screen, `Space`, `q` or `Esc` closes
+- Moving the cursor does not mark mail read: opening a message (`Enter` or the `Space` preview) or `m` does
+- `@` - Pick the account scope or a tag filter: `j`/`k` and `Enter`, a digit for an account, a tag's letter for that tag, `Esc` to close
+- `?` - Show every key, grouped; `j`/`k` scroll, `Esc` closes
+- `j` / `k` or `↓` / `↑` - Move within the list or scroll the message
 - Prefix motions with counts such as `5j`, `3gg`, or `2G` to move multiple rows or jump to a specific visible item
-- `gg` or `Home` - Jump to the top of the active pane
-- `G` or `End` - Jump to the bottom of the active pane
-- `0` - Jump to the start of the active pane
-- `$` - Jump to the end of the active pane
+- `gg` or `Home` - Jump to the top
+- `G` or `End` - Jump to the bottom
+- `0` - Jump to the start
+- `$` - Jump to the end
 - `Ctrl+u` / `Ctrl+d` - Half-page up or down
-- `PgUp` / `PgDn` or `Ctrl+b` / `Ctrl+f` - Full-page movement
+- `PgUp` / `PgDn` - Full-page movement
 
 ### Search And Mailbox Flow
 
@@ -205,7 +209,7 @@ The TUI is keyboard-first and now supports vim-style movement across the sidebar
 - `*` - Search the mailbox for messages from the selected sender
 - `#` - Search the mailbox for messages matching the selected subject (Re:/Fwd: prefixes stripped)
 - `Enter` - Keep the current filtered result or open the selected draft
-- `Esc` - Clear the active search or clear account scoping from the sidebar
+- `Esc` - Clear the active search, then the tag filter, then the account scope
 
 ### Reading HTML Mail
 
@@ -252,7 +256,9 @@ flagged too.
 - `r` - Reply
 - `R` - Reply all
 - `f` - Forward
-- `d` - Move to trash, or permanently delete in Trash
+- `A` - Reply with an AI REPLY block under the text: type a request, `Enter` generates the draft, `A` asks again, `Esc` cancels or hides the block
+- `m` - Mark the message read
+- `d` - Move to trash (drafts too), or permanently delete in Trash. The message also moves to the server's trash; if the server can't be reached, the next sync moves it
 - `a` - Archive
 - `!` - Mark as spam
 - `.` - Repeat the last archive, trash, spam, or permanent delete action on the current selection
@@ -271,14 +277,14 @@ flagged too.
 - `:` - Open the command palette
 - Supported commands: `compose`, `compose-ai`, `reply-ai`, `reply-all-ai`, `inbox`, `sent`, `drafts`, `archive`, `trash`, `spam`, `outbox`, `snoozed`, `snooze <when>`, `unsubscribe`, `accept`, `decline`, `tentative`, `unsend`, `refresh`, `help`, `quit`
 - AI commands open the normal composer with generated content, for example `:compose-ai Draft a short kickoff email`, `:compose-ai --template compose-default Draft a short kickoff email`, or `:reply-ai --template reply-default Politely accept and confirm`
-- While AI generation is in flight, the header and footer show a dedicated loading badge so network-backed draft generation is visible
+- While AI generation is in flight, a spinner and `Generating AI reply…` show in the status slot at the right end of the key line, and the AI REPLY block in the composer says `writing…`
 - While a compose draft has unsaved changes, commands that would abandon it are blocked until you save, send, or cancel it
 
 ### Compose Mode
 
 Compose has a normal mode for navigation and a writing mode for text entry.
 
-- `j` / `k` - Move between Account, To, Subject, and Body while in normal mode
+- `j` / `k` or `Tab` - Move between Account, To, Cc, Subject, and Body while in normal mode
 - `h` / `l` or `←` / `→` on the Account field - Switch the sending account
 - Counts also work in compose normal mode, for example `2j`, `3gg`, or `G`
 - `gg`, `G`, `0`, `$` - Jump to the first or last compose field
@@ -287,7 +293,8 @@ Compose has a normal mode for navigation and a writing mode for text entry.
 - `Esc` - Leave writing mode; press `Esc` again to cancel compose
 - `Ctrl+o` - Save draft
 - `Ctrl+x` - Send message; it waits `compose.undo_send_seconds` (10 by default) in the Outbox, and `u` takes it back
-- `Tab` in the To field - Complete the address being typed from people you have exchanged mail with
+- `Tab` while writing in the To or Cc field - Complete the address being typed from people you have exchanged mail with
+- `A` in a reply - Open the AI REPLY block (see Message Actions)
 - `:w` / `:wq` / `:x` - Save the draft (and close with `wq`/`x`)
 - `:q` - Close compose (blocked while the draft has unsaved changes)
 - `:q!` - Discard the draft and close
@@ -317,7 +324,10 @@ next week; `:snooze <when>` takes any time. It comes back to the inbox unread.
 one-click request (RFC 8058 — a bare POST, no page, no cookies), else an
 unsubscribe mail. A list that only offers a web page is never visited for you:
 Postero says so and opens it only if you confirm, since visiting it tells the
-sender the address is read.
+sender the address is read. When the one-click request fails (the list's link
+answers 404, say), Postero says why and offers the list's other ways — its
+unsubscribe mail or its page — and sends nothing until you pick one; in the
+CLI, `pstr unsubscribe <id> --via mail` (or `page`) does the same.
 
 **Rules.** `rules:` in the config files newly synced mail by sender, recipient,
 subject, account or mailing-list status: add a label, archive, mark read, flag
@@ -772,7 +782,7 @@ pstr auth delete personal
 - `spam` - Mark a message as spam
 - `digest` - Summarize unread mail with AI and say what needs a reply
 - `tray` - Show unread mail in the macOS menu bar (`tray install` / `tray uninstall` manage the login agent)
-- `unsubscribe <id>` - Show how a list lets you leave; `--yes` does it (a web-only list's URL is printed, never visited)
+- `unsubscribe <id>` - Show how a list lets you leave; `--yes` does it, `--via one-click|mail|page` picks another way the list offers (a page's URL is printed, never visited)
 - `snooze <id> <when>` - Hide a message from the inbox until a later time
 - `outbox` - List queued mail; `outbox flush` sends what is due and wakes snoozed mail; `outbox cancel <id>` turns one back into a draft
 - `rules` - List the filing rules; `rules apply [--mailbox inbox] [--account …] [--yes]` runs them over stored mail

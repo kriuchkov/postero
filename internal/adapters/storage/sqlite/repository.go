@@ -272,13 +272,29 @@ func (r *Repository) Count(ctx context.Context, criteria models.SearchCriteria) 
 	return count, nil
 }
 
+// attachmentSummaryColumn projects the attachments column down to the
+// metadata a list row shows (name, size, type, inline), leaving the data out.
+// A column that is NULL, not JSON or holds no objects yields "[]". JSON true
+// comes out of json_extract as 1, so inline is turned back into a JSON bool.
+const attachmentSummaryColumn = `(
+		SELECT json_group_array(json_object(
+			'filename', json_extract(value, '$.filename'),
+			'size', json_extract(value, '$.size'),
+			'mime_type', json_extract(value, '$.mime_type'),
+			'inline', CASE WHEN json_extract(value, '$.inline') THEN json('true') ELSE json('false') END))
+		FROM json_each(CASE WHEN json_valid(messages.attachments) THEN messages.attachments ELSE '[]' END)
+		WHERE json_type(value) = 'object'
+	) AS att_meta`
+
 func (r *Repository) Search(ctx context.Context, criteria models.SearchCriteria) ([]*models.Message, error) {
 	// Attachment blobs are intentionally excluded from search results; use
-	// GetByID to load a full message.
+	// GetByID to load a full message. Their metadata comes along as the
+	// read-only AttachmentSummary.
 	query := `
 		SELECT id, account_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, body, html, date, labels, thread_id,
 		       is_read, is_spam, is_draft, is_starred, size,
-		       flags_seen, flags_answered, flags_flagged, flags_draft, flags_deleted, flags_junk, uid, mailbox, meta
+		       flags_seen, flags_answered, flags_flagged, flags_draft, flags_deleted, flags_junk, uid, mailbox, meta,
+		       ` + attachmentSummaryColumn + `
 		FROM messages
 		WHERE 1=1
 	`
@@ -306,7 +322,7 @@ func (r *Repository) Search(ctx context.Context, criteria models.SearchCriteria)
 
 	var messages []*models.Message
 	for rows.Next() {
-		msg, err := r.scanMessageSummary(rows)
+		msg, err := r.scanMessageWithAttachmentSummary(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -487,6 +503,39 @@ func (r *Repository) scanMessage(row scanner) (*models.Message, error) {
 // scanMessageSummary reads a row selected without the attachments column.
 func (r *Repository) scanMessageSummary(row scanner) (*models.Message, error) {
 	return r.scanMessageInto(row)
+}
+
+// scanMessageWithAttachmentSummary reads a summary row followed by the
+// att_meta projection. The metadata goes into AttachmentSummary only:
+// Attachments stays nil, so a later Save keeps the stored blobs.
+func (r *Repository) scanMessageWithAttachmentSummary(row scanner) (*models.Message, error) {
+	var summary sql.NullString
+	msg, err := r.scanMessageInto(row, &summary)
+	if err != nil {
+		return nil, err
+	}
+	if summary.Valid && summary.String != "" {
+		var rows []attachmentMetaRow
+		if json.Unmarshal([]byte(summary.String), &rows) == nil && len(rows) > 0 {
+			infos := make([]models.AttachmentInfo, 0, len(rows))
+			for _, row := range rows {
+				infos = append(infos, models.AttachmentInfo{
+					Filename: row.Filename, Size: row.Size, MimeType: row.MimeType, Inline: row.Inline,
+				})
+			}
+			msg.AttachmentSummary = infos
+		}
+	}
+	return msg, nil
+}
+
+// attachmentMetaRow is one object of the att_meta projection: this
+// adapter's wire format, mapped onto the domain's AttachmentInfo.
+type attachmentMetaRow struct {
+	Filename string `json:"filename"`
+	Size     int64  `json:"size"`
+	MimeType string `json:"mime_type"`
+	Inline   bool   `json:"inline"`
 }
 
 func (r *Repository) scanMessageInto(row scanner, extra ...any) (*models.Message, error) {

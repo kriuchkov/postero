@@ -19,7 +19,7 @@ Set PlaybackSpeed 1.0
 
 # Launch against a fresh config dir so the first-run setup wizard appears. Seed a
 # tiny AI config (a local command agent, standing in for OpenClaw / Claude Code)
-# so the reply popup (A) works in demo mode.
+# so the reply with the AI block (A) works in demo mode.
 Hide
 Type `export POSTERO_CONFIG_DIR=$(mktemp -d) && cp demo/config.yaml "$POSTERO_CONFIG_DIR/config.yaml" && ./bin/pstr`
 Enter
@@ -33,11 +33,15 @@ Sleep 2.5s
 Ctrl+D
 Sleep 3s
 
-# Open the highlighted welcome message — Markdown **bold** renders as bold.
+# Peek at the highlighted welcome message in the preview (space), then open
+# it full screen (enter) — Markdown **bold** renders as bold.
+Type " "
+Sleep 2.2s
 Enter
 Sleep 3s
 
-# Reply with an AI agent: press A for a popup, type an instruction, Enter.
+# Reply with an AI agent: A opens the reply with the AI REPLY block; type an
+# instruction and press Enter to generate.
 Type "A"
 Sleep 1.8s
 Type "accept warmly and mention I'll set up my account today"
@@ -45,17 +49,21 @@ Sleep 2s
 Enter
 Sleep 2.8s
 
-# The agent's reply lands in the composer above the readable quote, cursor at top.
+# The agent's reply lands in the composer above the quote; the block folds to
+# its request (A asks again, esc hides it).
 Sleep 1.2s
 
-# Discard this draft (it's just a demo).
+# Discard this draft (it's just a demo); closing the composer returns to the
+# message it answered.
 Escape
 Sleep 700ms
 Type ":q!"
 Enter
 Sleep 1.4s
 
-# Walk a couple more messages.
+# Back to the list (esc), then walk a couple more messages.
+Escape
+Sleep 900ms
 Down
 Sleep 900ms
 Down

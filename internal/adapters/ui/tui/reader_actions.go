@@ -92,31 +92,26 @@ func (m Model) selectedPanelLink() (readerLink, bool) {
 	return m.readerLinks[m.linkPanelCursor], true
 }
 
-// renderLinkPanel draws the link list as a centered modal. Like the AI reply
-// popup, every row is a single style over plain text at the full width, so the
-// Surface background has no gaps.
+// renderLinkPanel draws the link list as a window in the D frame language
+// (spec-main §1.4): an accent frame with no fill, the LINKS heading with its
+// count, one row per link and the selected link's full URL under them. Its
+// keys are on the key line (panelKeyItems).
 func (m Model) renderLinkPanel() string {
 	p := m.styles.Palette
-	boxWidth := clampInt(m.width-8, 44, 96)
-	contentWidth := max(boxWidth-2, 24)
-	inner := contentWidth - 4
-	surface := lipgloss.NewStyle().Background(p.Surface)
-	row := surface.Width(contentWidth)
-	margin := "  "
-	blank := row.Render("")
+	width := panelWidth(m.width, 96)
+	inner := max(width-4, 1)
+	text := lipgloss.NewStyle().Foreground(p.Text)
+	selected := lipgloss.NewStyle().Foreground(p.Highlight).Bold(true)
+	muted := lipgloss.NewStyle().Foreground(p.SubText)
+	danger := lipgloss.NewStyle().Foreground(p.Danger)
 
-	rows := []string{
-		blank,
-		row.Foreground(p.Highlight).Bold(true).Render(margin + "Links (" + strconv.Itoa(len(m.readerLinks)) + ")"),
-		blank,
-	}
-
-	visible := max(min(len(m.readerLinks), m.height-14), 1)
+	rows := []string{readerSectionTitle(m, "LINKS", len(m.readerLinks), inner), ""}
+	visible := max(min(len(m.readerLinks), m.height-12), 1)
 	first := clampInt(m.linkPanelCursor-visible/2, 0, max(len(m.readerLinks)-visible, 0))
 	hostWidth := min(28, inner/3)
 	for i := first; i < first+visible && i < len(m.readerLinks); i++ {
 		link := m.readerLinks[i]
-		number := "·"
+		number := glyphDot
 		if link.number > 0 {
 			number = strconv.Itoa(link.number)
 		}
@@ -124,40 +119,28 @@ func (m Model) renderLinkPanel() string {
 		if link.misleading() || !isASCII(urlHost(link.url)) {
 			flag = " (!)"
 		}
-		lead := "  "
-		style := row.Foreground(p.Text)
+		lead, style := "  ", text
 		if i == m.linkPanelCursor {
-			lead = "› "
-			style = row.Foreground(p.Highlight).Bold(true)
+			lead, style = "› ", selected
 		}
-		label := truncateText(link.label, max(inner-hostWidth-len(number)-lipgloss.Width(flag)-6, 8))
-		left := lead + number + " " + label + flag
+		label := truncateText(link.label, max(inner-hostWidth-len(number)-lipgloss.Width(flag)-6, 4))
+		left := lead + number + " " + label
 		host := truncateText(displayHost(link.url), hostWidth)
-		gap := max(inner-lipgloss.Width(left)-lipgloss.Width(host), 1)
-		rows = append(rows, style.Render(margin+left+strings.Repeat(" ", gap)+host))
+		gap := max(inner-lipgloss.Width(left+flag)-lipgloss.Width(host), 1)
+		rows = append(rows, style.Render(left)+danger.Render(flag)+strings.Repeat(" ", gap)+muted.Render(host))
 	}
 
-	rows = append(rows, blank)
 	if link, ok := m.selectedPanelLink(); ok {
+		rows = append(rows, "")
 		urlLines := strings.Split(wrapToWidth(sanitizeWidthText(link.url, false), inner), "\n")
 		for _, line := range urlLines[:min(3, len(urlLines))] {
-			rows = append(rows, row.Foreground(p.SubText).Render(margin+line))
+			rows = append(rows, muted.Render(line))
 		}
 		if link.misleading() {
-			rows = append(rows, row.Foreground(p.Highlight).Render(margin+"(!) the link text names a different site"))
+			rows = append(rows, danger.Render("(!) the link text names a different site"))
 		}
 	}
-	rows = append(rows,
-		blank,
-		row.Foreground(p.SubText).Render(margin+"enter open  ·  y copy url  ·  esc close"),
-		blank,
-	)
-
-	return lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(p.Primary).
-		BorderBackground(p.Surface).
-		Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
+	return m.accentFrame(rows, width, "")
 }
 
 // safeViewMaxAge is how long a rendered safe view stays on disk; older ones are

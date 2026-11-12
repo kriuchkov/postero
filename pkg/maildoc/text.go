@@ -18,7 +18,7 @@ func FromText(text string) *Document {
 		doc.Stats.Truncated = true
 	}
 	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
-	doc.Blocks = textBlocks(strings.Split(strings.Trim(text, "\n"), "\n"), 0)
+	doc.Blocks = tightenLists(textBlocks(strings.Split(strings.Trim(text, "\n"), "\n"), 0))
 	return doc
 }
 

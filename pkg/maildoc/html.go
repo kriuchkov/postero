@@ -115,7 +115,7 @@ func FromHTML(input string) *Document {
 	parser.sheet = sheetMargins(root)
 	b := &builder{}
 	parser.children(b, root, context{}, 0)
-	return &Document{Blocks: b.finish(), Stats: parser.stats}
+	return &Document{Blocks: tightenLists(b.finish()), Stats: parser.stats}
 }
 
 func (p *htmlParser) children(b *builder, node *html.Node, ctx context, depth int) {

@@ -68,7 +68,7 @@ var trashCmd = newUpdateMessageCommand(
 		}
 		// CLI runs are one-shot processes, so the server move happens inline.
 		if _, err := service.PushTrashMove(context.Background(), id); err != nil {
-			return nil, errors.Wrap(err, "moved to trash locally, but the server move failed")
+			return nil, errors.Wrap(err, "moved to trash here; the server copy moves on the next sync")
 		}
 		return trashed, nil
 	},

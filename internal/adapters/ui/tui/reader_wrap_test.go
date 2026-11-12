@@ -14,9 +14,10 @@ import (
 	"github.com/kriuchkov/postero/pkg/maildoc"
 )
 
-// TestSelectedCardIsContiguousInList guards the regression where the highlighted
-// card's full-width background made the list's outer Width() re-wrap each row,
-// inserting a blank filled line between rows (segmented accent bar, patchy fill).
+// TestSelectedCardIsContiguousInList guards the regression where the
+// highlighted row's full-width background made the list re-wrap each row,
+// inserting blank filled lines (a segmented accent bar, a patchy fill). The
+// selection is now exactly one ▌ row, as wide as the list.
 func TestSelectedCardIsContiguousInList(t *testing.T) {
 	m := testModel()
 	base := time.Date(2026, 8, 3, 14, 23, 0, 0, time.UTC)
@@ -28,19 +29,19 @@ func TestSelectedCardIsContiguousInList(t *testing.T) {
 	m.state = stateList
 	m.listCursor = 0
 
-	list := renderList(m, 44, 20)
-	lines := strings.Split(ansi.Strip(list), "\n")
-
-	borderRows := make([]int, 0, 4)
-	for i, line := range lines {
-		if strings.Contains(line, "▌") {
-			borderRows = append(borderRows, i)
+	for _, width := range []int{44, 80, 120} {
+		lines := strings.Split(ansi.Strip(renderList(m, width, 20)), "\n")
+		var barRows []int
+		for i, line := range lines {
+			if strings.Contains(line, "▌") {
+				barRows = append(barRows, i)
+			}
 		}
-	}
-	require.GreaterOrEqual(t, len(borderRows), 3, "the selected card must render its accent border on every row")
-	for k := 1; k < len(borderRows); k++ {
-		assert.Equalf(t, borderRows[k-1]+1, borderRows[k],
-			"accent border rows must be contiguous (no blank gap row between card rows): %v", borderRows)
+		require.Lenf(t, barRows, 1, "w=%d: one ▌ row", width)
+		row := lines[barRows[0]]
+		assert.Equalf(t, width, lipgloss.Width(row), "w=%d: the row spans the list", width)
+		assert.Containsf(t, row, "Коммуналка", "w=%d", width)
+		assert.Containsf(t, lines[barRows[0]+1], "someone@exa", "w=%d: the next message follows directly", width)
 	}
 }
 
@@ -58,8 +59,8 @@ func TestReaderWrapsLongProse(t *testing.T) {
 	m.listCursor = 0
 	m.syncContentViewport(true)
 
-	_, _, contentWidth := paneWidths(m, m.width)
-	_, bodyWidth, _ := contentViewportLayout(m, contentWidth, m.height)
+	bodyWidth, _ := readerBodyWidth(m)
+	require.Equal(t, readerTextMax, bodyWidth, "R's text column stops at 100 cells on a wide screen")
 
 	lines := strings.Split(m.wrappedMessageBody(bodyWidth), "\n")
 	require.Greater(t, len(lines), 1, "long prose must wrap onto multiple lines")
@@ -176,8 +177,8 @@ func TestToggleURLsKeyRevealsAndHidesInReader(t *testing.T) {
 	m.listCursor = 0
 	m.syncContentViewport(true)
 
-	_, _, contentWidth := paneWidths(m, m.width)
-	_, bodyWidth, _ := contentViewportLayout(m, contentWidth, m.height)
+	bodyWidth, _ := readerBodyWidth(m)
+	require.Equal(t, readerTextMax, bodyWidth, "R's text column stops at 100 cells on a wide screen")
 
 	collapsed := ansi.Strip(m.wrappedMessageBody(bodyWidth))
 	require.NotContains(t, collapsed, strings.Repeat("A", 30), "URLs start collapsed")
@@ -257,8 +258,22 @@ func TestReaderRendersHeadings(t *testing.T) {
 	assert.Equal(t, "intro\n\nЧто в программе\n\nbody #1 stays", ansi.Strip(out), "paragraph and heading margins become blank lines")
 }
 
+// TestReaderShowsListsOneItemToALine guards that the margins a mail puts
+// between list items — paragraphs, a list per item, blank lines in plain text —
+// do not reach the reader, while the gap above and below the list stays.
+func TestReaderShowsListsOneItemToALine(t *testing.T) {
+	out := renderHTMLBody(`<p>Возьмите с собой:</p><p>— палатку</p><p>— спальник</p><p>Подробнее на сайте.</p>`, 80, false)
+	assert.Equal(t, "Возьмите с собой:\n\n— палатку\n— спальник\n\nПодробнее на сайте.", ansi.Strip(out))
+
+	out = renderHTMLBody(`<h3>Особенности</h3><ul><li>Длина маршрута</li></ul><ul><li>Привал у реки</li></ul>`, 80, false)
+	assert.Equal(t, "Особенности\n\n• Длина маршрута\n• Привал у реки", ansi.Strip(out))
+
+	out = wrapReaderBody("Программа:\n\n• лекции\n\n• практика", 80, false)
+	assert.Equal(t, "Программа:\n\n• лекции\n• практика", ansi.Strip(out))
+}
+
 func renderHTMLBody(body string, width int, expand bool) string {
-	return renderReaderDocument(maildoc.FromHTML(body), width, expand).text
+	return renderReaderDocument(maildoc.FromHTML(body), width, expand, readerOpts{}).text
 }
 
 // TestReaderShowsPlainTextMarkupLiterally guards against sender text posing as
@@ -278,4 +293,24 @@ func TestReaderStripsControlCharactersFromLinkTargets(t *testing.T) {
 	out := renderHTMLBody(`<a href="https://ok.example/&#27;]8;;&#7;&#27;]52;c;cHduZWQ=&#7;">x</a>`, 80, false)
 	assert.NotContains(t, out, "\x1b]52", "no clipboard-write escape may survive")
 	assert.Equal(t, 2*2, strings.Count(out, "\x1b]8;"), "only the link's own open/close sequences (inline and in the list)")
+}
+
+// The helpers below lay a body out the way the reader did before R had its
+// own layout (layOutReaderBody); only the wrap tests use them.
+
+// wrapReaderBody lays out a plain-text body for the reader. Plain text is never
+// read as markup: a "**" or "[text](url)" in it stays literal.
+func wrapReaderBody(text string, width int, expand bool) string {
+	return renderReaderDocument(maildoc.FromText(text), width, expand, readerOpts{}).text
+}
+
+// wrappedMessageBody returns the selected message body laid out for width. It
+// serves the cache populated by syncContentViewport when it still matches, so
+// View() (every keystroke/tick) does not re-render a large body each frame.
+func (m Model) wrappedMessageBody(width int) string {
+	if width > 0 && width == m.wrappedBodyWidth && m.wrappedBodyExpand == m.expandURLs &&
+		m.currentMessageID() == m.renderedBodyID {
+		return m.wrappedBody
+	}
+	return renderReaderDocument(m.currentMessageDocument(), width, m.expandURLs, readerOpts{}).text
 }

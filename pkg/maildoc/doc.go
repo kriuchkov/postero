@@ -34,6 +34,8 @@ type Block struct {
 	Kind BlockKind
 	// SpaceBefore marks a visible gap above the block in the original layout
 	// (margins, padding, spacer cells), which a reader shows as a blank line.
+	// Gaps between the items of a list are not kept: a list reads one item to
+	// a line.
 	SpaceBefore bool
 	// Inlines is the content of a paragraph or heading.
 	Inlines []Inline

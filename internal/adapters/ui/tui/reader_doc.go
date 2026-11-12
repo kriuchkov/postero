@@ -23,10 +23,25 @@ const collapsedURLLen = 50
 const noteLabelWidth = 32
 
 // readerView is a message body laid out for the reader: its lines, already
-// wrapped to the viewport, and the links they contain.
+// wrapped to the viewport, and the links they contain. text is the body
+// followed by the numbered link list; body is the same without the list, and
+// notes are the listed links on their own, for a view that shows them apart
+// (D's LINKS section).
 type readerView struct {
 	text  string
+	body  string
+	notes []readerNote
 	links []readerLink
+}
+
+// readerNote is one numbered link of the link list under a body.
+type readerNote struct {
+	number int
+	label  string
+	url    string
+	// misleading: the link text names another site than the target;
+	// nonLatin: the target host is spelled with non-Latin letters.
+	misleading, nonLatin bool
 }
 
 // readerLink is one link in a message body: the text the sender chose, the URL
@@ -38,38 +53,154 @@ type readerLink struct {
 	number int
 }
 
+// readerNotesPlacement says where renderReaderDocument puts the list of
+// numbered links.
+type readerNotesPlacement int
+
+const (
+	// notesInline lists the numbered links under the body, in text.
+	notesInline readerNotesPlacement = iota
+	// notesSeparate leaves them out of text: the caller places notes itself
+	// (R's LINKS section beside or under the text).
+	notesSeparate
+)
+
+// readerColours are the SGR openers the reader draws its own marks with: the
+// body text (restored after a mark), link markers (`[1]`), a misleading link's
+// `[1 !]`, muted text (quotes and the notice) and lines (rules, in the
+// palette's faint). The zero value keeps the plain attributes: a bold
+// `[1 !]`, a plain `>`, a faint notice and rule.
+type readerColours struct {
+	text, marker, warning, muted, rule string
+}
+
+// readerOpts tunes renderReaderDocument; the zero value is the plain layout
+// with the link list under the body.
+type readerOpts struct {
+	notes   readerNotesPlacement
+	colours readerColours
+}
+
 // renderReaderDocument lays a document out for the reader. Every style comes
 // from here — none from the message — and every line is self-contained: it
 // opens the styles and hyperlink it continues and closes them at its end, so a
-// line can be prefixed (quote bars, list indents), scrolled or overlaid alone.
+// line can be prefixed (quote marks, list indents), scrolled or overlaid alone.
 //
 // Links keep their text inline, followed by a footnote number, and the numbered
-// links are listed under the body with the host each one really goes to (the
-// full URL when expand is true). Link text can say anything, so the list is
-// where the destination is shown, and a link whose text names a site other than
-// its target is flagged in both places.
-func renderReaderDocument(doc *maildoc.Document, width int, expand bool) readerView {
+// links are listed with the host each one really goes to (the full URL when
+// expand is true): under the body, or apart in notes (opts.notes). Link text
+// can say anything, so the list is where the destination is shown, and a link
+// whose text names a site other than its target is flagged in both places.
+func renderReaderDocument(doc *maildoc.Document, width int, expand bool, opts readerOpts) readerView {
 	width = max(width, 1)
-	r := &readerRenderer{expand: expand, seen: map[readerLink]int{}}
+	r := &readerRenderer{expand: expand, seen: map[readerLink]int{}, colours: opts.colours, base: opts.colours.text}
 	var lines []string
 	if notice := statsNotice(doc.Stats); notice != "" {
-		lines = append(lines, wrapLines(faint(notice), width)...)
+		if muted := opts.colours.muted; muted != "" {
+			lines = append(lines, wrapLines(muted+notice+r.restore(), width)...)
+		} else {
+			lines = append(lines, wrapLines(faint(notice), width)...)
+		}
 		lines = append(lines, "")
 	}
 	lines = append(lines, r.blocks(doc.Blocks, width)...)
-	if notes := r.linkNotes(width); len(notes) > 0 {
+	view := readerView{body: strings.Join(lines, "\n"), links: r.links}
+	if notes := r.linkNotes(width); len(notes) > 0 && opts.notes == notesInline {
 		lines = append(lines, "")
 		lines = append(lines, notes...)
 	}
-	return readerView{text: strings.Join(lines, "\n"), links: r.links}
+	view.text = strings.Join(lines, "\n")
+	for _, link := range r.links {
+		if link.number == 0 {
+			continue
+		}
+		view.notes = append(view.notes, readerNote{
+			number: link.number, label: link.label, url: link.url,
+			misleading: link.misleading(), nonLatin: !isASCII(urlHost(link.url)),
+		})
+	}
+	return view
+}
+
+// renderReaderDocumentHead is the beginning of a document as plain text for
+// the focus box: the blocks rendered as the reader renders them (so links get
+// the same footnote numbers), with blank lines dropped, quoted blocks dropped
+// when skipQuotes is set (their links are still numbered), joined into one
+// flow and word-wrapped at width. It stops once it has enough text for
+// maxLines, and the last line ends in ` …` when the text goes on.
+func renderReaderDocumentHead(doc *maildoc.Document, width, maxLines int, skipQuotes bool) []string {
+	if doc == nil || width < 1 || maxLines < 1 {
+		return nil
+	}
+	r := &readerRenderer{seen: map[readerLink]int{}}
+	budget := width * (maxLines + 1)
+	var words []string
+	size := 0
+	more := false
+	for _, block := range doc.Blocks {
+		if size > budget {
+			more = true
+			break
+		}
+		switch {
+		case block.Kind == maildoc.BlockQuote && skipQuotes:
+			r.blocks(block.Children, width) // numbers the quote's links, as the reader does
+			continue
+		case block.Kind == maildoc.BlockRule:
+			continue
+		}
+		for _, line := range r.block(block, width) {
+			for word := range strings.FieldsSeq(ansi.Strip(line)) {
+				words = append(words, word)
+				size += ansi.StringWidth(word) + 1
+			}
+		}
+	}
+	if len(words) == 0 {
+		return nil
+	}
+	lines := strings.Split(ansi.Wrap(strings.Join(words, " "), width, ""), "\n")
+	if len(lines) > maxLines {
+		lines, more = lines[:maxLines], true
+	}
+	for i := range lines {
+		lines[i] = strings.TrimRight(lines[i], " ")
+	}
+	if more {
+		// Make room for ` …` by dropping whole words from the end; a single
+		// word wider than that is cut.
+		last := lines[len(lines)-1]
+		for lipgloss.Width(last)+2 > width {
+			cut := strings.LastIndex(last, " ")
+			if cut <= 0 {
+				last = ansi.Truncate(last, max(width-2, 0), "")
+				break
+			}
+			last = strings.TrimRight(last[:cut], " ")
+		}
+		lines[len(lines)-1] = last + " …"
+	}
+	return lines
 }
 
 type readerRenderer struct {
-	expand bool
-	links  []readerLink
-	seen   map[readerLink]int
-	notes  int // footnote numbers handed out
-	id     int // hyperlink ids handed out
+	expand  bool
+	links   []readerLink
+	seen    map[readerLink]int
+	notes   int // footnote numbers handed out
+	id      int // hyperlink ids handed out
+	colours readerColours
+	// base is the foreground a mark hands back to: the text colour, or the
+	// muted colour inside a quote ("" when no colours are set).
+	base string
+}
+
+// restore is the sequence that hands the foreground back after a mark.
+func (r *readerRenderer) restore() string {
+	if r.base != "" {
+		return r.base
+	}
+	return "\x1b[39m"
 }
 
 func (r *readerRenderer) blocks(blocks []maildoc.Block, width int) []string {
@@ -107,8 +238,22 @@ func (r *readerRenderer) block(block maildoc.Block, width int) []string {
 		if width < 3 {
 			return r.blocks(block.Children, width)
 		}
-		bar := faint("│") + " "
-		return prefixLines(r.blocks(block.Children, width-2), bar, bar)
+		muted := r.colours.muted
+		if muted == "" {
+			// Without colours the mark is plain: the caller colours the
+			// whole quoted line (D draws it muted, `>` included).
+			return prefixLines(r.blocks(block.Children, width-2), "> ", "> ")
+		}
+		// A quote is muted throughout, marks inside it included: each line
+		// opens the muted colour with its `> ` and closes it at its end.
+		saved := r.base
+		r.base = muted
+		lines := r.blocks(block.Children, width-2)
+		r.base = saved
+		for i, line := range lines {
+			lines[i] = muted + "> " + line + "\x1b[39m"
+		}
+		return lines
 	case maildoc.BlockPre:
 		var lines []string
 		for line := range strings.SplitSeq(sanitizeWidthText(block.Text, true), "\n") {
@@ -118,6 +263,9 @@ func (r *readerRenderer) block(block maildoc.Block, width int) []string {
 	case maildoc.BlockTable:
 		return r.table(block.Rows, width)
 	case maildoc.BlockRule:
+		if rule := r.colours.rule; rule != "" {
+			return []string{rule + strings.Repeat("─", width) + r.restore()}
+		}
 		return []string{faint(strings.Repeat("─", width))}
 	}
 	return nil
@@ -182,7 +330,7 @@ func (r *readerRenderer) link(inline maildoc.Inline, style maildoc.Style) string
 	if inline.Button {
 		label = "\x1b[7m " + link.label + " \x1b[27m"
 	}
-	return r.hyperlink(target, label+footnoteMarker(number, link.misleading()))
+	return r.hyperlink(target, label+r.footnoteMarker(number, link.misleading()))
 }
 
 func (r *readerRenderer) nextNumber() int {
@@ -378,12 +526,14 @@ var (
 	hyperlinkSequence = regexp.MustCompile(`\x1b\]8;([^;\x07]*);([^\x07]*)\x07`)
 )
 
-// balanceLines makes each line carry its own styling: attributes and a
-// hyperlink still open at the end of a line are closed there and reopened at
-// the start of the next. Only the sequences this renderer emits are tracked.
+// balanceLines makes each line carry its own styling: attributes, a
+// foreground colour and a hyperlink still open at the end of a line are
+// closed there and reopened at the start of the next. Only the sequences this
+// renderer emits are tracked.
 func balanceLines(lines []string) []string {
 	active := map[string]bool{} // SGR attribute codes currently on
 	link := ""                  // the open hyperlink's opening sequence
+	fg := ""                    // the open foreground's opening sequence
 	order := []string{"1", "2", "3", "4", "7", "9"}
 	offCode := map[string]string{"1": "22", "2": "22", "3": "23", "4": "24", "7": "27", "9": "29"}
 	for i, line := range lines {
@@ -393,16 +543,40 @@ func balanceLines(lines []string) []string {
 				prefix.WriteString("\x1b[" + code + "m")
 			}
 		}
+		prefix.WriteString(fg)
 		prefix.WriteString(link)
 
 		for _, match := range sgrSequence.FindAllStringSubmatch(line, -1) {
-			for code := range strings.SplitSeq(match[1], ";") {
-				switch code {
-				case "1", "2", "3", "4", "7", "9":
+			codes := strings.Split(match[1], ";")
+			for c := 0; c < len(codes); c++ {
+				switch code := codes[c]; {
+				case code == "" || code == "0":
+					clear(active)
+					fg = ""
+				case code == "38":
+					// 38;5;N or 38;2;R;G;B: the arguments are not attributes.
+					n := 3
+					if c+1 < len(codes) && codes[c+1] == "2" {
+						n = 5
+					}
+					end := min(c+n, len(codes))
+					fg = "\x1b[" + strings.Join(codes[c:end], ";") + "m"
+					c = end - 1
+				case code == "48" || code == "58":
+					if c+1 < len(codes) && codes[c+1] == "2" {
+						c += 4
+					} else {
+						c += 2
+					}
+				case code == "39":
+					fg = ""
+				case len(code) == 2 && (code[0] == '3' || code[0] == '9') && code[1] >= '0' && code[1] <= '7':
+					fg = "\x1b[" + code + "m"
+				case code == "1", code == "2", code == "3", code == "4", code == "7", code == "9":
 					active[code] = true
-				case "22":
+				case code == "22":
 					active["1"], active["2"] = false, false
-				case "23", "24", "27", "29":
+				case code == "23", code == "24", code == "27", code == "29":
 					for on, off := range offCode {
 						if off == code {
 							active[on] = false
@@ -422,6 +596,9 @@ func balanceLines(lines []string) []string {
 		var suffix strings.Builder
 		if link != "" {
 			suffix.WriteString(ansi.ResetHyperlink())
+		}
+		if fg != "" {
+			suffix.WriteString("\x1b[39m")
 		}
 		closed := map[string]bool{}
 		for _, code := range order {
@@ -469,12 +646,23 @@ func collapseURL(raw string) string {
 }
 
 // footnoteMarker is the inline reference to a listed link: " [3]", or " [3 !]"
-// in bold when the link text names a different site than its target.
-func footnoteMarker(number int, misleading bool) string {
+// when the link text names a different site than its target. With colours
+// set the marker is in the marker colour and `[3 !]` in the warning colour;
+// without them `[3 !]` is bold.
+func (r *readerRenderer) footnoteMarker(number int, misleading bool) string {
+	text := "[" + strconv.Itoa(number) + "]"
+	colour := r.colours.marker
 	if misleading {
-		return " " + styled("["+strconv.Itoa(number)+" !]", maildoc.Bold)
+		text = "[" + strconv.Itoa(number) + " !]"
+		colour = r.colours.warning
 	}
-	return " [" + strconv.Itoa(number) + "]"
+	if colour == "" {
+		if misleading {
+			return " " + styled(text, maildoc.Bold)
+		}
+		return " " + text
+	}
+	return " " + colour + text + r.restore()
 }
 
 // misleading reports whether the link text names a site — "promo.example",
