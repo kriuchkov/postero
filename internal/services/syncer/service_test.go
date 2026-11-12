@@ -221,3 +221,82 @@ func TestSyncAccountsPropagatesConnectError(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "connect imap for work")
 }
+
+func TestSyncFilesRepliesUnderTheirConversation(t *testing.T) {
+	t.Parallel()
+
+	root := &models.Message{ID: "<a@x>", ThreadID: "<a@x>", Subject: "Plan"}
+	reply := &models.Message{ID: "<b@x>", ThreadID: "<a@x>", Subject: "Re: Plan"}
+	loose := &models.Message{ID: "imap-1-7", Subject: "No Message-ID"}
+	store := &storeStub{}
+	svc := NewService(store, func() ports.IMAPRepository { return &imapStub{messages: []*models.Message{root, reply, loose}} })
+
+	_, err := svc.SyncAccounts(context.Background(), []models.SyncTarget{{AccountName: "work"}})
+	require.NoError(t, err)
+
+	assert.Equal(t, "work-<a@x>", root.ID)
+	assert.Equal(t, root.ID, root.ThreadID, "a conversation's first message names its thread")
+	assert.Equal(t, root.ThreadID, reply.ThreadID)
+	assert.Equal(t, "imap-work-1-7", loose.ThreadID)
+}
+
+func TestSyncFilesOnlyNewMailByRules(t *testing.T) {
+	t.Parallel()
+
+	imap := &imapStub{messages: []*models.Message{
+		{ID: "<new@shop.example>", From: "news@shop.example"},
+		{ID: "<old@shop.example>", From: "news@shop.example"},
+	}}
+	store := &statefulStore{existing: map[string]*models.Message{
+		// The user moved this one back to the inbox by hand; a rule must not
+		// file it away again on every sync.
+		"work-<old@shop.example>": {ID: "work-<old@shop.example>", Labels: []string{"inbox"}},
+	}}
+	rule := models.MailRule{Name: "shop", From: "@shop.example", Archive: true}
+	service := NewService(store, func() ports.IMAPRepository { return imap }).WithRules([]models.MailRule{rule})
+
+	synced, err := service.SyncAccounts(context.Background(), []models.SyncTarget{{AccountName: "work"}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"archive"}, synced[0].Labels)
+	assert.Equal(t, []string{"inbox"}, synced[1].Labels)
+}
+
+type verifierStub struct {
+	ports.MessageCrypto
+
+	checked int
+}
+
+func (v *verifierStub) Verify(context.Context, models.SignedPart) models.SignatureResult {
+	v.checked++
+	return models.SignatureResult{Valid: true, Signer: "Ivan <ivan@example.com>"}
+}
+
+func TestSyncVerifiesSignaturesOnce(t *testing.T) {
+	t.Parallel()
+
+	signed := func(id string) *models.Message {
+		return &models.Message{
+			ID: id, Signed: &models.SignedPart{Kind: models.CryptoPGP, Data: []byte("x"), Signature: []byte("sig")},
+			Meta: models.MessageMeta{Crypto: &models.CryptoStatus{Kind: models.CryptoPGP, Signed: true}},
+		}
+	}
+	imap := &imapStub{messages: []*models.Message{signed("<new@x>"), signed("<known@x>")}}
+	store := &statefulStore{existing: map[string]*models.Message{
+		"work-<known@x>": {ID: "work-<known@x>", Meta: models.MessageMeta{Crypto: &models.CryptoStatus{
+			Kind: models.CryptoPGP, Signed: true, SignatureValid: true, Signer: "Anna",
+		}}},
+	}}
+	verifier := &verifierStub{}
+	service := NewService(store, func() ports.IMAPRepository { return imap }).WithCrypto(verifier)
+
+	synced, err := service.SyncAccounts(context.Background(), []models.SyncTarget{{AccountName: "work"}})
+	require.NoError(t, err)
+	assert.Equal(t, 1, verifier.checked, "a signature already found valid is not checked again")
+	assert.True(t, synced[0].Meta.Crypto.SignatureValid)
+	assert.Equal(t, "Ivan <ivan@example.com>", synced[0].Meta.Crypto.Signer)
+	assert.Equal(t, "Anna", synced[1].Meta.Crypto.Signer)
+	for _, msg := range synced {
+		assert.Nil(t, msg.Signed, "signed bytes are dropped after the check")
+	}
+}

@@ -20,14 +20,14 @@ var (
 	digestTemplate    string
 	digestInstruction string
 	digestFormat      string
-	digestAll         bool
 )
 
 var digestCmd = &cobra.Command{
 	Use:   "digest",
 	Short: "Summarize unread mail and say what needs a reply",
 	Long: `Digest sends your unread inbox through the configured AI template and prints a
-summary of what arrived and what needs an answer.
+summary of what arrived and what needs an answer. Only unread mail is read:
+anything you have already opened is already triaged.
 
 Mail is untrusted input. Before anything reaches the model, each message is
 stripped of the machinery an injection needs — chat-template markers, code
@@ -47,11 +47,7 @@ is instructed to take no action.`,
 			return err
 		}
 
-		criteria := models.MailboxInbox.UnreadCriteria(accountID)
-		if digestAll {
-			criteria = models.MailboxInbox.Criteria(accountID)
-		}
-		criteria.Limit = digestLimit
+		criteria := digestCriteria(accountID, digestLimit)
 
 		ctx := context.Background()
 		messages, err := service.SearchMessages(ctx, criteria)
@@ -86,6 +82,16 @@ is instructed to take no action.`,
 		printDigest(cmd.OutOrStdout(), digest)
 		return nil
 	},
+}
+
+// digestCriteria selects what the digest reads: unread inbox mail, nothing
+// else. The digest answers "what came in that I have not seen yet" — mail the
+// user has already read is, by definition, already triaged, and feeding it to
+// the model again only costs tokens and buries the new items.
+func digestCriteria(accountID string, limit int) models.SearchCriteria {
+	criteria := models.MailboxInbox.UnreadCriteria(accountID)
+	criteria.Limit = limit
+	return criteria
 }
 
 // digestMessages maps stored messages onto the summarizer's input. HTML bodies
@@ -162,6 +168,5 @@ func init() {
 	digestCmd.Flags().
 		StringVar(&digestInstruction, "instruction", "", "extra instruction for the summary, e.g. \"focus on anything with a deadline\"")
 	digestCmd.Flags().StringVar(&digestFormat, "format", "text", "output format: text or json")
-	digestCmd.Flags().BoolVar(&digestAll, "all", false, "summarize the whole inbox, not just unread mail")
 	rootCmd.AddCommand(digestCmd)
 }

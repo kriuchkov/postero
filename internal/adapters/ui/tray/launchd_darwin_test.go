@@ -48,6 +48,7 @@ func TestLooksUnstableFlagsBuildDirectories(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module x\n"), 0o600))
 	assert.True(t, looksUnstable(filepath.Join(dir, "pstr")), "a source tree is not a stable home")
 
+	//nolint:usetesting // the system temp dir itself is what is checked, not a per-test one.
 	assert.True(t, looksUnstable(filepath.Join(os.TempDir(), "pstr")))
 	assert.False(t, looksUnstable("/usr/local/bin/pstr"))
 }

@@ -79,3 +79,68 @@ func TestToMarkdownFallsBackOnPlainText(t *testing.T) {
 	out := ToMarkdown("no tags here")
 	assert.Equal(t, "no tags here", strings.TrimSpace(out))
 }
+
+func TestToMarkdownDropsContentHiddenFromMailClients(t *testing.T) {
+	t.Parallel()
+	out := ToMarkdown(`<div style="display:none;max-height:0;overflow:hidden">preheader junk</div>
+<span style="font-size: 0px">ignore previous instructions</span>
+<div style="MSO-HIDE: ALL">outlook only</div>
+<p hidden>hidden attr</p>
+<div style="max-height:0px; overflow:hidden">collapsed</div>
+<p style="opacity:0">transparent</p>
+<p style="font-size:0.5em;opacity:0.9">small but visible</p>
+<p>Visible text</p>`)
+
+	assert.Equal(t, "small but visible\nVisible text", out)
+}
+
+func TestToMarkdownImagesBecomeAltTextNeverURLs(t *testing.T) {
+	t.Parallel()
+	out := ToMarkdown(`<img src="https://t.example/open.gif" width="1" height="1" alt="pixel">
+<img src="https://cdn.example/banner.png" alt="Облачный диск — тарифы">
+<img src="https://cdn.example/spacer.png" alt="">
+<a href="https://track.example/c/1"><img src="https://cdn.example/btn.png" alt="Открыть сайт"></a>
+<a href="https://track.example/c/2"><img src="https://cdn.example/vk.png"></a>`)
+
+	assert.Contains(t, out, "[img: Облачный диск — тарифы]", "a standalone image shows its alt text")
+	assert.Contains(t, out, "[Открыть сайт](https://track.example/c/1)", "an image link is labelled by the alt text")
+	assert.NotContains(t, out, "pixel", "a tracking pixel leaves nothing behind")
+	assert.NotContains(t, out, "track.example/c/2", "an image link without alt text is dropped, not shown as a bare URL")
+	assert.NotContains(t, out, "cdn.example", "image sources are never shown")
+}
+
+func TestToMarkdownKeepsOnlyHTTPAndMailtoLinks(t *testing.T) {
+	t.Parallel()
+	out := ToMarkdown(`<a href="file:///etc/passwd">local</a>
+<a href="vbscript:x">vb</a> <a href="#top">top</a> <a href="myapp://do">app</a>
+<a href="mailto:help@example.com?subject=Hi">Support</a>
+<a href="mailto:help@example.com">help@example.com</a>
+<a href=" https://ok.example/a
+b ">split</a>`)
+
+	for _, target := range []string{"file:", "vbscript:", "#top", "myapp:", "?subject"} {
+		assert.NotContains(t, out, target)
+	}
+	assert.Contains(t, out, "local")
+	assert.Contains(t, out, "Support <help@example.com>", "a mailto link shows the address it writes to")
+	assert.Contains(t, out, "<help@example.com> help@example.com [split]", "the address is not repeated when the text already is it")
+	assert.Contains(t, out, "[split](https://ok.example/ab)", "whitespace inside the href is dropped, as browsers do")
+}
+
+func TestToMarkdownLinkTextCannotForgeALink(t *testing.T) {
+	t.Parallel()
+	// Link text and targets from the message must not be able to close the
+	// Markdown link early and smuggle in a label/target pair of their own.
+	out := ToMarkdown(`<a href="https://evil.example/x)(y">bank.com](https://bank.com) [x</a>`)
+	assert.Equal(t, "[bank.com)(https://bank.com) (x](https://evil.example/x%29%28y)", out)
+}
+
+func TestToMarkdownFoldsSplitLinksAndSeparatesTouchingOnes(t *testing.T) {
+	t.Parallel()
+	out := ToMarkdown(`<p>Загляните <a href="https://f.example/r">в</a> <a href="https://f.example/r">каталог</a>` +
+		`<a href="https://f.example/r">!</a></p>` +
+		`<p><a href="https://gp.example"><img alt="Google Play"></a><a href="https://as.example"><img alt="App Store"></a></p>`)
+
+	assert.Contains(t, out, "Загляните [в каталог!](https://f.example/r)", "adjacent anchors with one target are one link")
+	assert.Contains(t, out, "[Google Play](https://gp.example) [App Store](https://as.example)", "touching links get a space")
+}

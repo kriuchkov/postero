@@ -3,7 +3,6 @@ package imap
 import (
 	"context"
 	"crypto/tls"
-	stderrors "errors"
 	"fmt"
 	"io"
 	"math"
@@ -16,7 +15,6 @@ import (
 	// encoded-word headers and message bodies from Russian senders decode
 	// instead of showing raw "=?koi8-r?B?…?=" text.
 	_ "github.com/emersion/go-message/charset"
-	imail "github.com/emersion/go-message/mail"
 
 	goimap "github.com/emersion/go-imap"
 	imapclient "github.com/emersion/go-imap/client"
@@ -24,6 +22,7 @@ import (
 
 	"github.com/kriuchkov/postero/internal/core/models"
 	"github.com/kriuchkov/postero/internal/core/ports"
+	"github.com/kriuchkov/postero/pkg/mimeparse"
 )
 
 // Repository implements the IMAPRepository interface
@@ -276,17 +275,17 @@ func toModelMessage(message *goimap.Message, section *goimap.BodySectionName, ma
 		return nil, errors.New("imap message envelope is empty")
 	}
 
-	body := ""
-	html := ""
-	var atts []*models.Attachment
+	var parsed mimeparse.Message
 	if reader := message.GetBody(section); reader != nil {
-		parsedBody, parsedHTML, parsedAtts, err := readMessageBody(reader)
-		if err != nil {
+		var err error
+		if parsed, err = readMessage(reader); err != nil {
 			return nil, err
 		}
-		body = parsedBody
-		html = parsedHTML
-		atts = parsedAtts
+	}
+	meta := parsed.Meta
+	meta.MessageID = models.NormalizeMessageID(message.Envelope.MessageId)
+	if meta.InReplyTo == "" {
+		meta.InReplyTo = mimeparse.FirstID(message.Envelope.InReplyTo)
 	}
 
 	result := &models.Message{
@@ -298,12 +297,14 @@ func toModelMessage(message *goimap.Message, section *goimap.BodySectionName, ma
 		To:          convertAddresses(message.Envelope.To),
 		Cc:          convertAddresses(message.Envelope.Cc),
 		Bcc:         convertAddresses(message.Envelope.Bcc),
-		Body:        body,
-		HTML:        html,
-		Attachments: atts,
+		Body:        parsed.Plain,
+		HTML:        parsed.HTML,
+		Attachments: parsed.Attachments,
+		Signed:      parsed.Signed,
+		Meta:        meta,
 		Date:        message.InternalDate,
 		Size:        int64(message.Size),
-		ThreadID:    strings.TrimSpace(message.Envelope.MessageId),
+		ThreadID:    threadIDFor(meta),
 		IsRead:      hasFlag(message.Flags, goimap.SeenFlag),
 		IsDraft:     hasFlag(message.Flags, goimap.DraftFlag),
 		IsStarred:   hasFlag(message.Flags, goimap.FlaggedFlag),
@@ -323,64 +324,22 @@ func toModelMessage(message *goimap.Message, section *goimap.BodySectionName, ma
 	return result, nil
 }
 
-func readMessageBody(reader io.Reader) (string, string, []*models.Attachment, error) {
-	mr, err := imail.CreateReader(reader)
+// threadIDFor files a message under its conversation's root Message-ID, in
+// the same "<id>" form message IDs take, so a thread's first message shares
+// its thread ID with its own ID.
+func threadIDFor(meta models.MessageMeta) string {
+	if root := meta.ThreadRoot(); root != "" {
+		return "<" + root + ">"
+	}
+	return ""
+}
+
+func readMessage(reader io.Reader) (mimeparse.Message, error) {
+	data, err := io.ReadAll(reader)
 	if err != nil {
-		// Fallback to raw readout
-		data, readErr := io.ReadAll(reader)
-		if readErr != nil {
-			return "", "", nil, errors.Wrap(readErr, "read raw message body")
-		}
-		return string(data), "", nil, errors.Wrap(err, "parse message body")
+		return mimeparse.Message{}, errors.Wrap(err, "read message")
 	}
-
-	var plainBody, htmlBody string
-	var attachments []*models.Attachment
-
-	for {
-		p, err := mr.NextPart()
-		if stderrors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			continue
-		}
-
-		switch h := p.Header.(type) {
-		case *imail.InlineHeader:
-			contentType, _, _ := h.ContentType()
-			b, _ := io.ReadAll(p.Body)
-
-			if strings.HasPrefix(contentType, "text/plain") {
-				if plainBody == "" {
-					plainBody = string(b)
-				}
-			} else if strings.HasPrefix(contentType, "text/html") {
-				if htmlBody == "" {
-					htmlBody = string(b)
-				}
-			}
-		case *imail.AttachmentHeader:
-			filename, _ := h.Filename()
-			contentType, _, _ := h.ContentType()
-			b, _ := io.ReadAll(p.Body)
-
-			if filename == "" {
-				filename = "unnamed_attachment"
-			}
-
-			attachments = append(attachments, &models.Attachment{
-				Filename: filename,
-				MimeType: contentType,
-				Size:     int64(len(b)),
-				Data:     b,
-			})
-		}
-	}
-
-	// If no structured parts but a raw body exists, might be needed,
-	// but go-message parses simple emails as single inline part.
-	return plainBody, htmlBody, attachments, nil
+	return mimeparse.Parse(data)
 }
 
 func intToUint32(value int) (uint32, bool) {

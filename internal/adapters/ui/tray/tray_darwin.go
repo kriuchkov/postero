@@ -61,6 +61,11 @@ func (c *controller) onReady(ctx context.Context) {
 		c.sync(ctx)
 		render()
 
+		arrived := make(chan struct{}, 1)
+		if c.deps.Watcher != nil {
+			go watch(ctx, c.deps.Watcher, arrived)
+		}
+
 		for {
 			select {
 			case <-ctx.Done():
@@ -76,7 +81,11 @@ func (c *controller) onReady(ctx context.Context) {
 			case <-syncTicker.C:
 				c.sync(ctx)
 				render()
+			case <-arrived:
+				c.sync(ctx)
+				render()
 			case <-countTicker.C:
+				c.maintain(ctx)
 				c.refresh(ctx)
 				render()
 			}

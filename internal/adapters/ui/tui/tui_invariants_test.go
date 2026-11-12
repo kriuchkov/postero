@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -72,9 +73,96 @@ func adversarialMessages() []*models.Message {
 			Body: "<div>Click <a href='http://x'>here</a></div>", Labels: []string{"spam"}, Date: base, IsSpam: true,
 		},
 		{
+			ID: "promo-1", AccountID: "personal", ThreadID: "t9",
+			Subject: "Больше места по прежней стоимости",
+			From:    "Облако 360 <hello@promo.example>",
+			HTML:    promoHTMLBody(),
+			Labels:  []string{"inbox"}, Date: base, IsRead: true,
+		},
+		{
+			ID: "rich-1", AccountID: "personal", ThreadID: "t10",
+			Subject: "Re: договор",
+			From:    "Иван <ivan@example.com>",
+			HTML:    richHTMLBody(),
+			Labels:  []string{"inbox"}, Date: base, IsRead: true,
+		},
+		{
+			ID: "phish-1", AccountID: "personal", ThreadID: "t11",
+			Subject: "Ваш аккаунт будет заблокирован — подтвердите данные ⚠️",
+			From:    `"support@bank.example" <security@bank-example.verify.example>`,
+			Body:    "Подтвердите данные по ссылке.",
+			Labels:  []string{"inbox", models.OutboxLabel}, Date: base,
+			Meta: models.MessageMeta{
+				Auth:        &models.AuthResults{SPF: "fail", DKIM: "fail", DMARC: "fail"},
+				ReplyTo:     []string{"collector@elsewhere.example"},
+				Unsubscribe: &models.Unsubscribe{HTTPS: "https://bank-example.verify.example/unsub"},
+				Calendar: &models.CalendarEvent{Method: "REQUEST", UID: "u", Organizer: "x@y.example",
+					Summary: strings.Repeat("Очень длинное название встречи ", 5), Start: base, End: base.Add(time.Hour)},
+				Crypto:    &models.CryptoStatus{Kind: models.CryptoPGP, Signed: true, SignatureError: "the signature does not match the message — it was altered or forged"},
+				SendAt:    base.Add(time.Hour),
+				SendError: strings.Repeat("dial tcp: i/o timeout ", 4),
+			},
+		},
+		{
 			ID: "empty-1", AccountID: "personal", ThreadID: "t8",
 			Subject: "", From: "", Body: "", Labels: []string{"inbox"}, Date: base, IsRead: true,
 		},
+	}
+}
+
+// promoHTMLBody is a marketing mail shaped like the real ones that motivated the
+// link footnotes: a hidden preheader, a tracking pixel, rows of image-only
+// tracking links, and link text naming a different site than its target.
+func promoHTMLBody() string {
+	var sb strings.Builder
+	sb.WriteString(`<html><body><div style="display:none;max-height:0;overflow:hidden">Скрытый прехедер</div>`)
+	sb.WriteString(`<img src="https://clicks.tracker.example/open/1.gif" width="1" height="1">`)
+	sb.WriteString(`<h1>Новые тарифы для хранения семейных фотографий</h1><table><tr>`)
+	for i := range 4 {
+		fmt.Fprintf(&sb, `<td><a href="https://clicks.tracker.example/click/%d?h=%s"><img src="x.png"></a></td>`, i, strings.Repeat("f", 80))
+	}
+	sb.WriteString(`</tr></table><p><a href="https://clicks.tracker.example/click/9"><img src="b.png" alt="Открыть сайт"></a></p>`)
+	sb.WriteString(`<p>Подробнее: <a href="https://clicks.tracker.example/click/10">promo.example</a>.</p>`)
+	sb.WriteString(`<p><a href="https://clicks.tracker.example/click/11">Условия использования Облака 360</a></p></body></html>`)
+	return sb.String()
+}
+
+// richHTMLBody exercises every block the reader draws: nested quotes, lists, a
+// data table, preformatted text, a button, small print and an embedded image.
+func richHTMLBody() string {
+	return `<p>Привет! Да, давай в <b>четверг</b> в 15:00.</p>
+<blockquote><p>Можем созвониться на этой неделе?</p><blockquote>Отправь договор до пятницы. Там правки в пункте 4.2.</blockquote></blockquote>
+<h3>Что в программе</h3><ol><li>Прогулка по старому городу и ` + strings.Repeat("очень ", 12) + `длинный пункт</li><li>Выставка<ul><li>вложенный</li></ul></li></ol>
+<table><tr><th>Тариф</th><th>Скидка</th><th>Цена</th></tr><tr><td>100 ГБ</td><td>20%</td><td>1 200 ₽</td></tr><tr><td>1 ТБ</td><td>50%</td><td>2 400 ₽</td></tr></table>
+<pre>$ pstr sync --all
+	done in 2s</pre>
+<table><tr><td bgcolor="#fc0"><a href="https://forum.example/register">Зарегистрироваться</a></td></tr></table>
+<img src="cid:logo@example" alt="Логотип"><hr><p><small>ООО «Пример», ОГРН 0000000000000. ` + strings.Repeat("Мелкий шрифт. ", 10) + `</small></p>`
+}
+
+// TestTUISelfCheckPromoMailReadsCleanly guards the reader on a marketing mail:
+// no hidden text, no bare tracking URLs, links numbered and listed by host, and
+// the link whose text names another site flagged.
+func TestTUISelfCheckPromoMailReadsCleanly(t *testing.T) {
+	msgs := adversarialMessages()
+	for _, size := range []struct{ w, h int }{{120, 60}, {72, 60}} {
+		m := testModel()
+		m.width, m.height = size.w, size.h
+		m.messages = msgs
+		m.allMessages = msgs
+		m.listCursor = slices.IndexFunc(msgs, func(msg *models.Message) bool { return msg.ID == "promo-1" })
+		m.state = stateContent
+		m.syncContentViewport(true)
+
+		view := ansi.Strip(m.View())
+		body := strings.Join(strings.Fields(ansi.Strip(m.wrappedBody)), " ")
+		assert.NotContains(t, view, "Скрытый прехедер", "hidden preheader must not be revealed")
+		assert.NotContains(t, body, "clicks.tracker.example/", "no bare tracking URLs")
+		assert.Contains(t, body, "Открыть сайт [1]")
+		assert.Contains(t, body, "promo.example [2 !]")
+		assert.Contains(t, body, "[2] promo.example → clicks.tracker.example (!) text names another site")
+		assert.Contains(t, body, "[3] Условия использования Яндекс … → clicks.tracker.example")
+		assertNoHorizontalOverflow(t, "promo", m.View(), size.w)
 	}
 }
 

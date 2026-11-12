@@ -3,6 +3,7 @@
 package tray
 
 import (
+	"context"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -26,11 +27,14 @@ const (
 
 	bootoutPolls    = 20
 	bootoutInterval = 100 * time.Millisecond
+	// launchctlTimeout bounds one launchctl call, so a wedged launchd cannot
+	// hang install or uninstall.
+	launchctlTimeout = 10 * time.Second
 )
 
 // Install writes a LaunchAgent so the menu bar icon starts at login (and now),
 // then loads it. Progress goes to w so the CLI stays a thin wrapper.
-func Install(w io.Writer) error {
+func Install(ctx context.Context, w io.Writer) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return errors.Wrap(err, "resolve executable")
@@ -47,7 +51,7 @@ func Install(w io.Writer) error {
 	if err := os.WriteFile(path, []byte(plistContent(exe)), agentFilePerm); err != nil {
 		return errors.Wrap(err, "write launch agent")
 	}
-	if err := reloadAgent(path); err != nil {
+	if err := reloadAgent(ctx, path); err != nil {
 		return err
 	}
 
@@ -57,8 +61,8 @@ func Install(w io.Writer) error {
 
 // Uninstall stops the agent and removes it, so the icon does not come back at
 // the next login.
-func Uninstall(w io.Writer) error {
-	_ = launchctl("bootout", serviceTarget())
+func Uninstall(ctx context.Context, w io.Writer) error {
+	_ = launchctl(ctx, "bootout", serviceTarget())
 
 	if err := os.Remove(plistPath()); err != nil && !os.IsNotExist(err) {
 		return errors.Wrap(err, "remove launch agent")
@@ -128,12 +132,12 @@ func looksUnstable(exe string) bool {
 
 // reloadAgent replaces any loaded copy: launchd's teardown is asynchronous, so
 // wait for the old instance to go before bootstrapping the new plist.
-func reloadAgent(path string) error {
+func reloadAgent(ctx context.Context, path string) error {
 	target := serviceTarget()
-	if agentLoaded(target) {
-		_ = launchctl("bootout", target)
+	if agentLoaded(ctx, target) {
+		_ = launchctl(ctx, "bootout", target)
 		for range bootoutPolls {
-			if !agentLoaded(target) {
+			if !agentLoaded(ctx, target) {
 				break
 			}
 			time.Sleep(bootoutInterval)
@@ -141,27 +145,31 @@ func reloadAgent(path string) error {
 	}
 
 	domain := "gui/" + strconv.Itoa(os.Getuid())
-	if err := launchctl("bootstrap", domain, path); err == nil {
+	if err := launchctl(ctx, "bootstrap", domain, path); err == nil {
 		return nil
 	}
 	// bootstrap can fail transiently while the old instance finishes exiting.
 	time.Sleep(bootoutInterval)
-	if output, err := exec.Command("launchctl", "bootstrap", domain, path).CombinedOutput(); err != nil {
+	callCtx, cancel := context.WithTimeout(ctx, launchctlTimeout)
+	defer cancel()
+	if output, err := exec.CommandContext(callCtx, "launchctl", "bootstrap", domain, path).CombinedOutput(); err != nil {
 		return errors.Wrapf(err, "launchctl bootstrap: %s", strings.TrimSpace(string(output)))
 	}
 	return nil
 }
 
-func agentLoaded(target string) bool {
-	return exec.Command("launchctl", "print", target).Run() == nil
+func agentLoaded(ctx context.Context, target string) bool {
+	return launchctl(ctx, "print", target) == nil
 }
 
 func serviceTarget() string {
 	return fmt.Sprintf("gui/%d/%s", os.Getuid(), agentLabel)
 }
 
-func launchctl(args ...string) error {
-	return exec.Command("launchctl", args...).Run()
+func launchctl(ctx context.Context, args ...string) error {
+	ctx, cancel := context.WithTimeout(ctx, launchctlTimeout)
+	defer cancel()
+	return exec.CommandContext(ctx, "launchctl", args...).Run()
 }
 
 // acquireSingleInstanceLock keeps a second icon from appearing when the login
@@ -180,7 +188,7 @@ func acquireSingleInstanceLock() (*os.File, bool) {
 		return nil, true
 	}
 	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		file.Close()
+		_ = file.Close()
 		return nil, false
 	}
 	return file, true

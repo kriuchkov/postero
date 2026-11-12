@@ -17,6 +17,14 @@ type Draft struct {
 	Subject  string
 	Body     string
 	ThreadID string
+	// InReplyTo and References thread a reply in the recipient's client.
+	InReplyTo  string
+	References []string
+}
+
+// Meta is the draft's threading headers, ready for the message it becomes.
+func (d Draft) Meta() models.MessageMeta {
+	return models.MessageMeta{InReplyTo: d.InReplyTo, References: append([]string(nil), d.References...)}
 }
 
 type ReplyOptions struct {
@@ -38,12 +46,15 @@ func BuildReply(message *models.Message, options ReplyOptions) Draft {
 		body = strings.TrimRight(prefix, "\n") + body
 	}
 
+	inReplyTo, references := models.ReplyHeaders(message)
 	return Draft{
-		To:       to,
-		Cc:       cc,
-		Subject:  prefixSubject(message.Subject, "Re:"),
-		Body:     body,
-		ThreadID: threadID(message),
+		To:         to,
+		Cc:         cc,
+		Subject:    prefixSubject(message.Subject, "Re:"),
+		Body:       body,
+		ThreadID:   threadID(message),
+		InReplyTo:  inReplyTo,
+		References: references,
 	}
 }
 
@@ -201,4 +212,49 @@ func addressKey(address *mail.Address) string {
 		return strings.ToLower(strings.TrimSpace(address.Address))
 	}
 	return strings.ToLower(strings.TrimSpace(address.Name))
+}
+
+// signatureSeparator is the standard line that starts a signature ("-- ").
+const signatureSeparator = "\n\n-- \n"
+
+// WithSignature puts an account's signature under the text the user is about
+// to type: above the quote of a reply or the forwarded message, or alone in a
+// new message.
+func WithSignature(body, signature string) string {
+	signature = strings.TrimSpace(signature)
+	if signature == "" || strings.Contains(body, signatureSeparator+signature) {
+		return body
+	}
+	block := signatureSeparator + signature
+	if strings.TrimSpace(body) == "" {
+		return block
+	}
+	return block + "\n\n" + strings.TrimLeft(body, "\n")
+}
+
+// ReplaceSignature swaps one signature for another, when the sending account
+// of a draft changes.
+func ReplaceSignature(body, previous, next string) string {
+	previous, next = strings.TrimSpace(previous), strings.TrimSpace(next)
+	if previous == next {
+		return body
+	}
+	if previous != "" && strings.Contains(body, signatureSeparator+previous) {
+		if next == "" {
+			return strings.Replace(body, signatureSeparator+previous, "", 1)
+		}
+		return strings.Replace(body, signatureSeparator+previous, signatureSeparator+next, 1)
+	}
+	return WithSignature(body, next)
+}
+
+// AppendSignature puts a signature after text already written — the CLI,
+// where the body is given whole. WithSignature is for a draft about to be
+// typed into, where the signature goes above the quote.
+func AppendSignature(body, signature string) string {
+	signature = strings.TrimSpace(signature)
+	if signature == "" || strings.Contains(body, signatureSeparator+signature) {
+		return body
+	}
+	return strings.TrimRight(body, "\n") + signatureSeparator + signature
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"mime"
 	"net"
 	"net/mail"
 	"net/smtp"
@@ -20,6 +21,9 @@ import (
 	"github.com/kriuchkov/postero/pkg/mdhtml"
 )
 
+// mimeWordEncoder encodes non-ASCII header text (RFC 2047).
+const mimeWordEncoder = mime.QEncoding
+
 type Repository struct {
 	host      string
 	port      int
@@ -28,6 +32,8 @@ type Repository struct {
 	authType  string
 	useTLS    bool
 	connected bool
+	crypto    ports.MessageCrypto
+	policy    models.ProtectionPolicy
 }
 
 func NewRepository() ports.SMTPRepository {
@@ -82,6 +88,9 @@ func (r *Repository) Send(ctx context.Context, message *models.Message) error {
 
 	payload, err := buildMessagePayload(from, message)
 	if err != nil {
+		return err
+	}
+	if payload, err = r.protect(ctx, from, message, recipients, payload); err != nil {
 		return err
 	}
 
@@ -241,22 +250,27 @@ func sendEnvelope(client *smtp.Client, from string, recipients []string, payload
 }
 
 func buildMessagePayload(from string, message *models.Message) ([]byte, error) {
-	// When the body is Markdown, render an HTML alternative so recipients see
-	// formatted text (e.g. "## Hello" as a heading) instead of raw Markdown. The
-	// plain body is kept as well via multipart/alternative. Plain bodies stay
-	// plain (single text/plain part).
-	if strings.TrimSpace(message.HTML) == "" && mdhtml.LooksLikeMarkdown(message.Body) {
-		if rendered := mdhtml.ToHTML(message.Body); rendered != "" {
-			clone := *message
-			clone.HTML = rendered
-			message = &clone
-		}
-	}
+	message = withRenderedHTML(message)
 
 	if len(message.Attachments) == 0 && strings.TrimSpace(message.HTML) == "" {
 		return buildPlainPayload(from, message)
 	}
 	return buildMIMEPayload(from, message)
+}
+
+// withRenderedHTML adds an HTML alternative to a Markdown body, so recipients
+// see formatted text (e.g. "## Hello" as a heading) instead of raw Markdown.
+// The plain body is kept as well via multipart/alternative. Plain bodies stay
+// plain (single text/plain part).
+func withRenderedHTML(message *models.Message) *models.Message {
+	if strings.TrimSpace(message.HTML) == "" && mdhtml.LooksLikeMarkdown(message.Body) {
+		if rendered := mdhtml.ToHTML(message.Body); rendered != "" {
+			clone := *message
+			clone.HTML = rendered
+			return &clone
+		}
+	}
+	return message
 }
 
 func buildPlainPayload(from string, message *models.Message) ([]byte, error) {
@@ -268,11 +282,13 @@ func buildPlainPayload(from string, message *models.Message) ([]byte, error) {
 		"Cc":           strings.Join(message.Cc, ", "),
 		"Subject":      message.Subject,
 		"Message-Id":   "<" + messageID(from, message) + ">",
+		"In-Reply-To":  formatMessageIDs(threadingIDs(message.Meta.InReplyTo)),
+		"References":   formatMessageIDs(threadingIDs(message.Meta.References...)),
 		"MIME-Version": "1.0",
 		"Content-Type": "text/plain; charset=UTF-8",
 	}
 
-	for _, key := range []string{"Date", "From", "To", "Cc", "Subject", "Message-Id", "MIME-Version", "Content-Type"} {
+	for _, key := range []string{"Date", "From", "To", "Cc", "Subject", "Message-Id", "In-Reply-To", "References", "MIME-Version", "Content-Type"} {
 		value := sanitizeHeaderValue(headers[key])
 		if value == "" {
 			continue
@@ -315,6 +331,12 @@ func buildMIMEPayload(from string, message *models.Message) ([]byte, error) {
 	}
 	header.SetSubject(message.Subject)
 	header.SetMessageID(messageID(from, message))
+	if ids := threadingIDs(message.Meta.InReplyTo); len(ids) > 0 {
+		header.SetMsgIDList("In-Reply-To", ids)
+	}
+	if ids := threadingIDs(message.Meta.References...); len(ids) > 0 {
+		header.SetMsgIDList("References", ids)
+	}
 
 	writer, err := gomail.CreateWriter(&buffer, header)
 	if err != nil {
@@ -372,16 +394,18 @@ func writeAttachments(writer *gomail.Writer, attachments []*models.Attachment) e
 		if attachment == nil || len(attachment.Data) == 0 {
 			continue
 		}
-		mimeType := strings.TrimSpace(attachment.MimeType)
-		if mimeType == "" {
-			mimeType = "application/octet-stream"
+		// A MIME type may carry parameters ("text/calendar; method=REPLY"),
+		// which the header writer takes separately.
+		mimeType, params, err := mime.ParseMediaType(strings.TrimSpace(attachment.MimeType))
+		if err != nil || mimeType == "" {
+			mimeType, params = "application/octet-stream", nil
 		}
 		filename := strings.TrimSpace(attachment.Filename)
 		if filename == "" {
 			filename = "attachment"
 		}
 		var attachmentHeader gomail.AttachmentHeader
-		attachmentHeader.SetContentType(mimeType, nil)
+		attachmentHeader.SetContentType(mimeType, params)
 		attachmentHeader.SetFilename(filename)
 		attachmentWriter, err := writer.CreateAttachment(attachmentHeader)
 		if err != nil {
@@ -405,28 +429,42 @@ func sanitizeHeaderValue(value string) string {
 	return strings.TrimSpace(value)
 }
 
-// messageID derives a stable RFC Message-ID (without angle brackets) from the
-// draft ID and the sender domain so synced copies keep the same identity.
+// messageID is the message's RFC Message-ID (without angle brackets): the one
+// the service fixed before sending, else one derived from the draft ID and the
+// sender domain.
 func messageID(from string, message *models.Message) string {
-	domain := "postero.local"
-	if address, err := mail.ParseAddress(from); err == nil {
-		if at := strings.LastIndex(address.Address, "@"); at >= 0 && at < len(address.Address)-1 {
-			domain = address.Address[at+1:]
-		}
+	if id := threadingIDs(message.Meta.MessageID); len(id) == 1 {
+		return id[0]
 	}
-	local := strings.TrimSpace(message.ID)
-	// Synced drafts can carry an RFC Message-ID as their store ID; strip the
-	// delimiters so the generated header stays well-formed.
-	local = strings.Trim(local, "<>")
-	local = sanitizeHeaderValue(strings.ReplaceAll(local, " ", "-"))
-	if local == "" {
+	local := message.ID
+	if strings.TrimSpace(local) == "" {
+		// An unsaved message has no ID of its own; the send time is unique
+		// enough for a one-off.
 		local = fmt.Sprintf("msg-%d", time.Now().UnixNano())
 	}
-	if strings.Contains(local, "@") {
-		// Already a full msg-id (e.g. inherited from a synced draft).
-		return local
+	return models.GenerateMessageID(from, local)
+}
+
+// threadingIDs keeps the Message-IDs that are safe to write into a header:
+// they come from mail other people sent, so anything with whitespace or angle
+// brackets — a header-injection attempt, or garbage — is dropped.
+func threadingIDs(ids ...string) []string {
+	var safe []string
+	for _, id := range ids {
+		id = models.NormalizeMessageID(id)
+		if id == "" || strings.ContainsAny(id, "<> \t\r\n") || !strings.Contains(id, "@") {
+			continue
+		}
+		safe = append(safe, id)
 	}
-	return local + "@" + domain
+	return safe
+}
+
+func formatMessageIDs(ids []string) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	return "<" + strings.Join(ids, "> <") + ">"
 }
 
 func collectRecipients(message *models.Message) []string {

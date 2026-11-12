@@ -2,112 +2,29 @@ package tui
 
 import (
 	"fmt"
-	"regexp"
-	"strconv"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/charmbracelet/x/ansi"
+
+	"github.com/kriuchkov/postero/pkg/maildoc"
 )
 
-// readerLinkPattern matches, in one pass, either a Markdown link
-// "[text](https://url)" (groups 1,2) or a remaining bare http(s) URL (group 3).
-// A single pass avoids the second form matching the URL embedded inside the OSC 8
-// escape emitted for the first.
-var readerLinkPattern = regexp.MustCompile(`\[([^\]]*)\]\((https?://[^)\s]+)\)|(https?://[^\s)]+)`)
-
-// collapsedURLLen is the length above which a bare URL is shown as just its host
-// (with "/…" when it has a path), hiding the long query soup by default. The full
-// URL always stays the hyperlink target, so a click still opens it in full.
-const collapsedURLLen = 50
-
-func collapseURL(raw string) string {
-	if lipgloss.Width(raw) <= collapsedURLLen {
-		return raw
-	}
-	s := strings.TrimPrefix(strings.TrimPrefix(raw, "https://"), "http://")
-	host, _, hasPath := strings.Cut(s, "/")
-	switch {
-	case host == "":
-		return truncateText(raw, collapsedURLLen)
-	case hasPath:
-		return host + "/…" // there is a path/query we are hiding
-	default:
-		return host
-	}
-}
-
-// linkifyURLs makes URLs clickable in the reader, emitting each as an OSC 8
-// hyperlink whose target is the full URL (so it stays openable in full even after
-// soft-wrapping). By default the visible label is compact — a Markdown link shows
-// just its text, a long bare URL just its host. When expand is true the label is
-// the full URL instead, so it can be read and selected/copied. A distinct id per
-// link groups wrapped fragments for hover.
-func linkifyURLs(text string, expand bool) string {
-	id := 0
-	return readerLinkPattern.ReplaceAllStringFunc(text, func(match string) string {
-		groups := readerLinkPattern.FindStringSubmatch(match)
-		url, label := groups[3], ""
-		if groups[2] != "" { // Markdown link: use its text, fall back to the host
-			url, label = groups[2], strings.TrimSpace(groups[1])
-		}
-		switch {
-		case expand:
-			label = url
-		case label == "":
-			label = collapseURL(url)
-		}
-		id++
-		return ansi.SetHyperlink(url, "id=pstr"+strconv.Itoa(id)) + label + ansi.ResetHyperlink()
-	})
-}
-
-// markdownBoldPattern and markdownItalicPattern match "**bold**" and "*italic*"
-// emphasis produced by the HTML→Markdown converter.
-var (
-	markdownBoldPattern   = regexp.MustCompile(`\*\*(.+?)\*\*`)
-	markdownItalicPattern = regexp.MustCompile(`\*([^*\n]+?)\*`)
-)
-
-// styleEmphasis renders Markdown emphasis as ANSI in the reader: "**x**" becomes
-// bold, "*x*" italic, and the markers themselves are dropped. It toggles only the
-// bold/italic attributes (SGR 1/22 and 3/23), never a full reset, so it does not
-// clobber the surrounding foreground colour.
-func styleEmphasis(text string) string {
-	text = markdownBoldPattern.ReplaceAllString(text, "\x1b[1m$1\x1b[22m")
-	text = markdownItalicPattern.ReplaceAllString(text, "\x1b[3m$1\x1b[23m")
-	return text
-}
-
-// wrapReaderBody makes clickable, styled, soft-wrapped reader text: URLs become
-// OSC 8 hyperlinks, Markdown emphasis becomes ANSI bold/italic, then the whole
-// body is wrapped to width (long tokens broken) so nothing runs off the right edge
-// while links stay openable in full.
+// wrapReaderBody lays out a plain-text body for the reader. Plain text is never
+// read as markup: a "**" or "[text](url)" in it stays literal.
 func wrapReaderBody(text string, width int, expand bool) string {
-	// Width-hazard runes (variation selectors, ZWJ, tabs, stray \r) must go
-	// before wrapping: a body line the wrapper measured as fitting would
-	// otherwise render wider in the terminal and shift the whole frame.
-	return wrapToWidth(styleEmphasis(linkifyURLs(sanitizeWidthText(text, true), expand)), width)
+	return renderReaderDocument(maildoc.FromText(text), width, expand).text
 }
 
-// wrapToWidth soft-wraps text to width, breaking overly long tokens (e.g. URLs)
-// so the reader never runs a line off the right edge of the viewport.
-func wrapToWidth(text string, width int) string {
-	if width < 1 {
-		return text
-	}
-	return ansi.Wrap(text, width, "")
-}
-
-// wrappedMessageBody returns the selected message body soft-wrapped to width. It
+// wrappedMessageBody returns the selected message body laid out for width. It
 // serves the cache populated by syncContentViewport when it still matches, so
-// View() (every keystroke/tick) does not re-wrap a large body each frame.
+// View() (every keystroke/tick) does not re-render a large body each frame.
 func (m Model) wrappedMessageBody(width int) string {
 	if width > 0 && width == m.wrappedBodyWidth && m.wrappedBodyExpand == m.expandURLs &&
 		m.currentMessageID() == m.renderedBodyID {
 		return m.wrappedBody
 	}
-	return wrapReaderBody(m.currentMessageBody(), width, m.expandURLs)
+	return renderReaderDocument(m.currentMessageDocument(), width, m.expandURLs).text
 }
 
 func renderContent(m Model, width, height int) string {
@@ -156,7 +73,11 @@ func renderComposeContent(m Model, width, height int, titleStyle lipgloss.Style)
 
 	title, _ := composeContextText(m)
 	headerLines := []string{titleStyle.Render(title)}
-	headerLines = append(headerLines, modeStyle.Render(composeModeHint(m.composeEditing, width)))
+	hint := composeModeHint(m.composeEditing, width)
+	if suggestions := m.recipientHint(); suggestions != "" {
+		hint = truncateText(suggestions, max(width-4, 1))
+	}
+	headerLines = append(headerLines, modeStyle.Render(hint))
 	header := lipgloss.JoinVertical(lipgloss.Left, headerLines...)
 	separator := lipgloss.NewStyle().
 		Width(width-4).
@@ -279,7 +200,25 @@ func contentViewportLayout(m Model, width, height int) (string, int, int) {
 	date := renderHeader("Date", msg.Date.Format("Mon, 02 Jan 2006 15:04"))
 	mailbox := renderHeader("Mailbox", currentMailboxTitle(m))
 
-	headerMeta := lipgloss.JoinVertical(lipgloss.Left, from, to, date, mailbox)
+	rows := []string{from}
+	for _, row := range readerMetaRows(msg, time.Now()) {
+		style := metaValueStyle
+		switch row.tone {
+		case toneWarning:
+			style = lipgloss.NewStyle().Foreground(m.styles.Palette.Highlight).Bold(true)
+		case toneGood:
+			style = lipgloss.NewStyle().Foreground(m.styles.Palette.Primary)
+		case toneQuiet:
+			style = lipgloss.NewStyle().Foreground(m.styles.Palette.SubText)
+		case toneNormal:
+		}
+		rows = append(rows, lipgloss.JoinHorizontal(lipgloss.Top,
+			metaLabelStyle.Render(row.label+":"),
+			style.Render(truncateText(row.value, metaValueWidth)),
+		))
+	}
+	rows = append(rows, to, date, mailbox)
+	headerMeta := lipgloss.JoinVertical(lipgloss.Left, rows...)
 	separator := lipgloss.NewStyle().
 		Width(innerWidth).
 		Border(lipgloss.NormalBorder(), false, false, true, false).

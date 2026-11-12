@@ -40,7 +40,7 @@ func (m Model) commandPromptCandidates() []string {
 		// Vim-style verbs: :w save, :wq/:x save+close, :q close, :q! discard.
 		return []string{"w", "wq", "x", "q", "q!", "send", "compose-ai", "reply-ai", "reply-all-ai", "help"}
 	}
-	return []string{"compose", "compose-ai", "reply-ai", "reply-all-ai", "inbox", "sent", "drafts", "archive", "trash", "spam", "refresh", "setup", "demo", "help", "quit"}
+	return []string{"compose", "compose-ai", "reply-ai", "reply-all-ai", "inbox", "sent", "drafts", "archive", "trash", "spam", "outbox", "snoozed", "refresh", "setup", "demo", "help", "quit"}
 }
 
 func (m Model) commandPromptPlaceholder() string {
@@ -524,7 +524,7 @@ func tagCriteria(accountID, tag string) (models.SearchCriteria, bool) {
 }
 
 // sidebarMailboxes are the folder rows whose totals the sidebar reports.
-var sidebarMailboxes = []string{"Inbox", "Sent", "Drafts", "Archive", "Trash", "Spam"}
+var sidebarMailboxes = []string{"Inbox", "Sent", "Drafts", "Archive", "Trash", "Spam", "Outbox", "Snoozed"}
 
 func (m Model) currentMessageScopeKey() string {
 	selectedItem := ""

@@ -37,7 +37,16 @@ type keyMap struct {
 	SaveDraft  key.Binding
 	Download   key.Binding
 	ToggleURLs key.Binding
+	Links      key.Binding
+	SafeView   key.Binding
+	Thread     key.Binding
+	Unsub      key.Binding
+	Snooze     key.Binding
+	Invite     key.Binding
+	Files      key.Binding
+	Decrypt    key.Binding
 	ReplyAI    key.Binding
+	Agent      key.Binding // opens the review of what AI agents proposed
 	Esc        key.Binding
 	Enter      key.Binding
 	// CycleFocus rotates sidebar → list → reader → sidebar.
@@ -52,7 +61,7 @@ func (k keyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.Left, k.Right, k.CycleFocus},
 		{k.Enter, k.Search, k.Refresh},
-		{k.Undo, k.Repeat},
+		{k.Undo, k.Repeat, k.Agent},
 		{k.HalfUp, k.HalfDown, k.Top, k.Bottom},
 		{k.Compose, k.Reply, k.ReplyAll, k.Forward},
 		{k.Archive, k.Spam, k.Delete},
@@ -92,7 +101,16 @@ func defaultKeyMap() keyMap {
 		SaveDraft:  key.NewBinding(key.WithKeys("ctrl+o"), key.WithHelp("ctrl+o", "save draft")),
 		Download:   key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "save attachments")),
 		ToggleURLs: key.NewBinding(key.WithKeys("U"), key.WithHelp("U", "full urls")),
+		Links:      key.NewBinding(key.WithKeys("L"), key.WithHelp("L", "links")),
+		SafeView:   key.NewBinding(key.WithKeys("B"), key.WithHelp("B", "safe browser view")),
+		Thread:     key.NewBinding(key.WithKeys("t"), key.WithHelp("t", "conversation")),
+		Unsub:      key.NewBinding(key.WithKeys("X"), key.WithHelp("X", "unsubscribe")),
+		Snooze:     key.NewBinding(key.WithKeys("z"), key.WithHelp("z", "snooze")),
+		Invite:     key.NewBinding(key.WithKeys("I"), key.WithHelp("I", "answer invitation")),
+		Files:      key.NewBinding(key.WithKeys("v"), key.WithHelp("v", "attachments")),
+		Decrypt:    key.NewBinding(key.WithKeys("D"), key.WithHelp("D", "decrypt")),
 		ReplyAI:    key.NewBinding(key.WithKeys("A"), key.WithHelp("A", "ai reply")),
+		Agent:      key.NewBinding(key.WithKeys("P"), key.WithHelp("P", "agent proposals")),
 		Esc:        key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "cancel")),
 		Enter:      key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "select/new line")),
 		CycleFocus: key.NewBinding(key.WithKeys("ctrl+h"), key.WithHelp("ctrl+h", "next pane")),

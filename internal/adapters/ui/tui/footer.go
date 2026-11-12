@@ -27,6 +27,26 @@ func renderFooter(m Model, width int) string {
 	}
 
 	statusText := statusStyle.Render(status)
+	helpText := footerHelpText(m, width)
+	// Pending agent proposals take the idle "Ready" slot, or follow the
+	// status message when there is room beside the help.
+	idle := m.statusMessage == ""
+	room := width - 4 - lipgloss.Width(helpText)
+	if !idle {
+		room -= lipgloss.Width(statusText) + 5
+	}
+	if hint := footerAgentHint(m, room, idle); hint != "" {
+		if idle {
+			statusText = hint
+		} else {
+			statusText = lipgloss.JoinHorizontal(
+				lipgloss.Left,
+				statusText,
+				lipgloss.NewStyle().Foreground(m.styles.Palette.SubText).Render("  •  "),
+				hint,
+			)
+		}
+	}
 	if tag := strings.TrimSpace(m.activeTagID); tag != "" {
 		statusText = lipgloss.JoinHorizontal(
 			lipgloss.Left,
@@ -78,7 +98,6 @@ func renderFooter(m Model, width int) string {
 		)
 	}
 
-	helpText := footerHelpText(m, width)
 	helpStyle := lipgloss.NewStyle().Foreground(m.styles.Palette.SubText)
 	return style.Render(joinHeaderColumns(width, statusText, helpStyle.Render(helpText)))
 }
@@ -289,6 +308,11 @@ func footerHelpCandidates(m Model) []string {
 			footerIf(canMessageActions, "r/R/f"),
 			footerIf(canMessageActions && m.assistant != nil, "A ai"),
 			footerIf(canMessageActions, "a/!/d"),
+			"t thread",
+			"z snooze",
+			"v files",
+			"L links",
+			"B browser",
 			"U urls",
 			footerIf(canRepeat, ". repeat"),
 			footerIf(canUndo, "u undo"),

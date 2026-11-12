@@ -83,16 +83,30 @@ func renderMessageDetail(message *models.Message) string {
 	if !message.Date.IsZero() {
 		fmt.Fprintf(&builder, "Date: %s\n", message.Date.Format(time.RFC3339))
 	}
+	if message.Meta.Auth != nil || len(models.CheckSender(message).Warnings) > 0 {
+		check := models.CheckSender(message)
+		line := check.Summary
+		if len(check.Warnings) > 0 {
+			line += "; " + strings.Join(check.Warnings, "; ")
+		}
+		if check.Trust == models.SenderSuspicious {
+			line = "(!) " + line
+		}
+		fmt.Fprintf(&builder, "Sender: %s\n", line)
+	}
+	if event := message.Meta.Calendar; event != nil {
+		fmt.Fprintf(&builder, "Event: %s · %s\n", event.Summary, event.Start.Format("Mon 02 Jan 2006 15:04"))
+	}
+	if method := message.Meta.Unsubscribe.Method(); method != models.UnsubscribeNone {
+		fmt.Fprintf(&builder, "Unsubscribe: pstr unsubscribe %s\n", message.ID)
+	}
 	fmt.Fprintf(&builder, "Flags: %s\n", renderMessageFlags(message))
 	if len(message.Labels) > 0 {
 		fmt.Fprintf(&builder, "Labels: %s\n", strings.Join(message.Labels, ", "))
 	}
-	if len(message.Attachments) > 0 {
+	if files := fileAttachments(message.Attachments); len(files) > 0 {
 		builder.WriteString("Attachments:\n")
-		for _, attachment := range message.Attachments {
-			if attachment == nil {
-				continue
-			}
+		for _, attachment := range files {
 			fmt.Fprintf(&builder, "- %s (%d bytes, %s)\n", attachment.Filename, attachment.Size, attachment.MimeType)
 		}
 	}
@@ -140,4 +154,16 @@ func fallbackText(value, fallback string) string {
 		return fallback
 	}
 	return value
+}
+
+// fileAttachments drops the images embedded in the HTML body, which are part of
+// the message text rather than files attached to it.
+func fileAttachments(attachments []*models.Attachment) []*models.Attachment {
+	files := make([]*models.Attachment, 0, len(attachments))
+	for _, attachment := range attachments {
+		if attachment != nil && !attachment.Inline {
+			files = append(files, attachment)
+		}
+	}
+	return files
 }

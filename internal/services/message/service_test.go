@@ -828,3 +828,47 @@ func TestFilterLabelsRemovesMatchingLabel(t *testing.T) {
 
 	assert.Equal(t, []string{"important"}, result)
 }
+
+func TestComposeMessageKeepsTheConversation(t *testing.T) {
+	repo := mocks.NewMockMessageRepository(t)
+	repo.On("Save", context.Background(), mock.Anything).Return(nil)
+	svc := NewService(repo)
+
+	meta := models.MessageMeta{InReplyTo: "b@x", References: []string{"a@x", "b@x"}}
+	draft, err := svc.ComposeMessage(context.Background(), &models.CreateMessageRequest{
+		Subject: "Re: Plan", To: []string{"a@example.com"}, ThreadID: "work-<a@x>", Meta: meta,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "work-<a@x>", draft.ThreadID)
+	assert.Equal(t, meta, draft.Meta)
+}
+
+func TestReplyToMessageCarriesThreadingHeaders(t *testing.T) {
+	repo := mocks.NewMockMessageRepository(t)
+	original := &models.Message{
+		ID: "work-<b@x>", AccountID: "work", ThreadID: "work-<a@x>", From: "a@example.com", Subject: "Plan",
+		Meta: models.MessageMeta{MessageID: "b@x", References: []string{"a@x"}},
+	}
+	repo.On("GetByID", context.Background(), "work-<b@x>").Return(original, nil)
+	repo.On("Save", context.Background(), mock.Anything).Return(nil)
+
+	reply, err := NewService(repo).ReplyToMessage(context.Background(), "work-<b@x>", "ok")
+	require.NoError(t, err)
+	assert.Equal(t, "b@x", reply.Meta.InReplyTo)
+	assert.Equal(t, []string{"a@x", "b@x"}, reply.Meta.References)
+}
+
+func TestSendMessageFixesTheMessageIDBeforeSending(t *testing.T) {
+	repo := mocks.NewMockMessageRepository(t)
+	draft := &models.Message{ID: "draft-9", AccountID: "work", From: "me@example.com", To: []string{"a@example.com"}, IsDraft: true}
+	repo.On("GetByID", context.Background(), "draft-9").Return(draft, nil)
+	repo.On("Save", context.Background(), mock.MatchedBy(func(m *models.Message) bool {
+		return m.Meta.MessageID == "draft-9@example.com"
+	})).Return(nil)
+	smtpRepo := &smtpStub{}
+	svc := NewServiceWithSMTP(repo, func(string) (ports.SMTPRepository, error) { return smtpRepo, nil })
+
+	require.NoError(t, svc.SendMessage(context.Background(), "draft-9"))
+	require.Len(t, smtpRepo.sent, 1)
+	assert.Equal(t, "draft-9@example.com", smtpRepo.sent[0].Meta.MessageID, "the stored copy and the sent one share the ID")
+}

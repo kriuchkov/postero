@@ -49,6 +49,8 @@
   <br />
   <a href="#inbox-digest"><strong>Digest</strong></a>
   <span>&nbsp;•&nbsp;</span>
+  <a href="#ai-agents-mcp"><strong>AI agents</strong></a>
+  <span>&nbsp;•&nbsp;</span>
   <a href="#menu-bar-icon-macos"><strong>Menu bar</strong></a>
   <span>&nbsp;•&nbsp;</span>
   <a href="#configuration"><strong>Configuration</strong></a>
@@ -91,12 +93,19 @@ Features include:
 - **Intuitive text-based interface** - Reading, replying, forwarding, and organizing email from the terminal
 - **Modern authentication** - IMAP/SMTP accounts with app passwords, `password_cmd`, native OS keychain storage, and built-in OAuth2 login
 - **Fast search and MIME filters** - Keyboard-centric navigation with configurable HTML-to-text rendering
+- **Safe HTML reading** - Structure without the risks: no remote images, hidden text dropped, phishing-style links flagged, and a sanitized browser view — see [Reading HTML Mail](#reading-html-mail)
 - **Interactive TUI** - Bubble Tea based workflow for inboxes, drafts, attachments, focused reading, and vim-style navigation
 - **Keyboard-first workflow** - Built-in shortcuts for triage, search, compose, and pane navigation
 - **Account-aware mail flow** - Per-account sync, compose, reply, and send flows from CLI and TUI
 - **Composable drafts and attachments** - Save drafts locally, inspect attachments, and download them from the TUI
 - **Inbox digest** - `pstr digest` summarizes unread mail through your AI template and says what needs a reply — with email treated as untrusted input, see [Inbox digest](#inbox-digest)
-- **Menu bar icon (macOS)** - An unread badge in the status bar that syncs mail every 5 minutes and can start at login — see [Menu bar icon](#menu-bar-icon-macos)
+- **AI agents over MCP** - `pstr mcp` lets Claude Code (or any MCP client) search and read your mail, write drafts and organize it within tiers you grant; sends and held actions wait for your approval, mail reaches the agent sanitized and redacted, and everything is audited — see [AI agents (MCP)](#ai-agents-mcp)
+- **Menu bar icon (macOS)** - An unread badge in the status bar that syncs as soon as mail arrives (IMAP IDLE) and can start at login — see [Menu bar icon](#menu-bar-icon-macos)
+- **Conversations** - Replies carry `In-Reply-To`/`References`, so they thread in every client; `t` shows a whole conversation without repeated quotes
+- **Who really sent it** - The reader shows the server's DKIM/SPF/DMARC verdict and flags From lines built to mislead — see [Trust and privacy](#trust-and-privacy)
+- **Inbox control** - One-key unsubscribe, snooze, undo send, scheduled send with an Outbox that retries, filing rules, recipient completion, signatures — see [Mail flow](#mail-flow)
+- **Invitations and attachments** - Answer meeting invitations from the reader; preview text attachments and open only safe file types
+- **OpenPGP and S/MIME** - Signatures verified against your keyring, encrypted mail decrypted on demand (never stored in the clear), outgoing mail signed/encrypted via gpg
 - **AI drafting, your choice of engine** - Generate compose/reply drafts with a hosted model (Claude, OpenAI, Gemini) or a **local agent** you run yourself (OpenClaw, Claude Code) so the content never leaves your machine — see [AI drafting & agents](#ai-drafting--agents)
 
 ## Quick Start
@@ -198,10 +207,32 @@ The TUI is keyboard-first and now supports vim-style movement across the sidebar
 - `Enter` - Keep the current filtered result or open the selected draft
 - `Esc` - Clear the active search or clear account scoping from the sidebar
 
+### Reading HTML Mail
+
+Mail is written by strangers, so the reader shows the structure of an HTML
+message — headings, bold and italic, lists, quotes, data tables, buttons —
+without trusting any of it: colours and fonts come from the theme, never the
+message, remote images are never fetched, and content the sender hid from a
+mail client (preheaders, zero-size text) is dropped rather than revealed. A
+line at the top says what was removed. Plain-text mail is never read as
+markup, so a literal `[bank.com](https://…)` stays text.
+
+Links keep their text with a footnote number, and a list under the message
+shows the host each one really opens. A link whose text names a different site
+than its target is marked `[n !]`, and a host spelled with non-Latin letters is
+flagged too.
+
+- `L` - List the message's links; `j`/`k` to move, `Enter` to open, `y` to copy the full URL
+- `U` - Show full URLs instead of hosts
+- `B` - Open a sanitized copy in the browser: scripts, forms, frames and remote
+  content are removed and blocked by a Content-Security-Policy, so the page
+  cannot report the open to the sender; images embedded in the message are shown
+
 ### Goto Shortcuts
 
 - `gi` / `gs` / `gd` - Jump to Inbox, Sent, or Drafts
 - `ga` / `gt` / `g!` - Jump to Archive, Trash, or Spam
+- `go` / `gz` - Jump to the Outbox or Snoozed mail
 
 ### Visual Mode
 
@@ -227,11 +258,18 @@ The TUI is keyboard-first and now supports vim-style movement across the sidebar
 - `.` - Repeat the last archive, trash, spam, or permanent delete action on the current selection
 - `u` - Undo the last delete, archive, or spam action while the undo window is active
 - `s` - Save attachments from the selected message to `~/Downloads`
+- `v` - List the attachments: preview text files, open safe types with confirmation, save any
+- `t` - Show the whole conversation (again for the single message)
+- `z` - Snooze: pick later today, tomorrow, the weekend or next week (`:snooze <when>` for any time)
+- `X` - Unsubscribe from the list the message came from (asks first, says how)
+- `I` - Answer a meeting invitation (accept, tentative, decline)
+- `D` - Decrypt an OpenPGP or S/MIME message for reading
+- `P` - Review what AI agents proposed: `j`/`k` to move, `y` approves, `n` rejects, `Esc` closes (see [AI agents](#ai-agents-mcp))
 
 ### Command Mode
 
 - `:` - Open the command palette
-- Supported commands: `compose`, `compose-ai`, `reply-ai`, `reply-all-ai`, `inbox`, `sent`, `drafts`, `archive`, `trash`, `spam`, `refresh`, `help`, `quit`
+- Supported commands: `compose`, `compose-ai`, `reply-ai`, `reply-all-ai`, `inbox`, `sent`, `drafts`, `archive`, `trash`, `spam`, `outbox`, `snoozed`, `snooze <when>`, `unsubscribe`, `accept`, `decline`, `tentative`, `unsend`, `refresh`, `help`, `quit`
 - AI commands open the normal composer with generated content, for example `:compose-ai Draft a short kickoff email`, `:compose-ai --template compose-default Draft a short kickoff email`, or `:reply-ai --template reply-default Politely accept and confirm`
 - While AI generation is in flight, the header and footer show a dedicated loading badge so network-backed draft generation is visible
 - While a compose draft has unsaved changes, commands that would abandon it are blocked until you save, send, or cancel it
@@ -248,16 +286,95 @@ Compose has a normal mode for navigation and a writing mode for text entry.
 - `:` - Open the command palette from compose, including AI drafting commands such as `compose-ai --template compose-default ...`
 - `Esc` - Leave writing mode; press `Esc` again to cancel compose
 - `Ctrl+o` - Save draft
-- `Ctrl+x` - Send message
+- `Ctrl+x` - Send message; it waits `compose.undo_send_seconds` (10 by default) in the Outbox, and `u` takes it back
+- `Tab` in the To field - Complete the address being typed from people you have exchanged mail with
 - `:w` / `:wq` / `:x` - Save the draft (and close with `wq`/`x`)
 - `:q` - Close compose (blocked while the draft has unsaved changes)
 - `:q!` - Discard the draft and close
 - `:send` - Send the message
+- `:send-at <when>` - Schedule it: `2h`, `tomorrow 9:00`, `mon 10:00`, `2026-10-01 14:00`
+
+## Mail flow
+
+**Conversations.** Replies sent from Postero carry `In-Reply-To` and
+`References`, so they land in the right conversation in Gmail, Apple Mail and
+Outlook, and synced mail is filed by the conversation it belongs to. A message
+that is part of one says so; `t` lays the whole conversation out oldest first,
+each reply without the quote of what is already on screen.
+
+**Outbox, undo send, scheduled send.** `Ctrl+x` puts a message in the Outbox
+for a few seconds (`compose.undo_send_seconds`) — `u` takes it back as a draft.
+`:send-at <when>` in the composer (or `pstr compose --send-at`) schedules it. A
+send that fails (offline, server down) stays in the Outbox and is retried after
+1, 5, 15 minutes and then hourly. Quitting the TUI sends what is still waiting
+rather than dropping it. The TUI and the menu bar icon both work the Outbox;
+`pstr outbox flush` does it from cron when neither runs.
+
+**Snooze.** `z` hides a message until later today, tomorrow, the weekend or
+next week; `:snooze <when>` takes any time. It comes back to the inbox unread.
+
+**Unsubscribe.** `X` leaves a mailing list the safest way it offers: a
+one-click request (RFC 8058 — a bare POST, no page, no cookies), else an
+unsubscribe mail. A list that only offers a web page is never visited for you:
+Postero says so and opens it only if you confirm, since visiting it tells the
+sender the address is read.
+
+**Rules.** `rules:` in the config files newly synced mail by sender, recipient,
+subject, account or mailing-list status: add a label, archive, mark read, flag
+as spam or star. A rule runs once, when mail arrives; your own moves after that
+are not undone. `pstr rules` lists them; `pstr rules apply` runs them over mail
+that is already here (it reports what would change; `--yes` saves it).
+
+**Invitations.** Meeting invitations show their time and place in the reader
+header; `I` sends your answer to the organizer as a standard iTIP reply their
+calendar applies.
+
+**Attachments.** `v` lists them. Text files (txt, csv, json, …) are previewed in
+the reader as text, HTML attachments open in the sanitized browser view, and
+PDFs, images and office documents open in their default app after a
+confirmation. Executables, scripts and archives are never opened — save them
+with `s`.
+
+**Push instead of polling.** While the TUI or the menu bar icon runs, it keeps
+an IMAP IDLE connection per account and syncs the moment mail arrives.
+
+**Signatures and completion.** `signature:` on an account is added under new
+mail and replies (and swapped when you change the sending account); `Tab`
+completes recipients from the people you write to most.
+
+## Trust and privacy
+
+**The sender check.** The reader header shows what the receiving mail server
+recorded about the sender — its DKIM, SPF and DMARC verdicts — as *verified*,
+*not verified* or *(!) suspicious*. Only the topmost `Authentication-Results`
+header is believed: it is the one your server added; lower ones could have
+been written by the sender. The check also flags From lines built to mislead —
+a display name holding a different address or domain — and a `Reply-To` that
+sends your answers somewhere else.
+
+**OpenPGP and S/MIME.** Postero uses your local GnuPG (`brew install gnupg`):
+`gpg` for OpenPGP, `gpgsm` for S/MIME. Keys and passphrases never pass through
+Postero — gpg-agent asks for passphrases itself.
+
+- Signed mail is verified when it syncs and the reader shows who signed it, or
+  why the signature fails (altered message, unknown or expired key).
+- Encrypted mail stays encrypted in the local store. `D` decrypts it for
+  reading; the plaintext lives only while the reader shows that message.
+- `pgp:` on an account signs outgoing mail (PGP/MIME) and encrypts it when
+  every recipient has a valid key; `smime:` does the same with S/MIME
+  certificates through `gpgsm` (signed `smime.p7s`, enveloped `smime.p7m`). If
+  encryption was possible but fails, the message is not sent — it never falls
+  back to cleartext silently.
+- Inside the TUI the terminal belongs to Postero, so gpg-agent needs a
+  graphical passphrase prompt. If it has none, decrypting and signing say so and
+  how to set one up (`brew install pinentry-mac` and a `pinentry-program` line
+  in `~/.gnupg/gpg-agent.conf`); Postero never changes your gpg configuration.
 
 ## Inbox digest
 
 `pstr digest` sends your unread inbox through the configured AI template and
-prints what arrived and what needs an answer.
+prints what arrived and what needs an answer. It reads unread mail only —
+anything you have already opened is already triaged.
 
 ```bash
 pstr digest                                     # unread inbox, text output
@@ -312,6 +429,136 @@ is why the digest is read-only text and the summarizing model is told to act on
 nothing. Prefer a local agent provider if you would rather message bodies never
 left your machine at all.
 
+## AI agents (MCP)
+
+`pstr mcp` serves your mailbox to an AI agent over the
+[Model Context Protocol](https://modelcontextprotocol.io) on stdin/stdout. The
+agent can search and read mail, write drafts, organize mail and *ask* for a
+draft to be sent. What it may do is bounded by a policy you set, and a human
+approves anything that leaves the mailbox.
+
+Connect Claude Code (any MCP client that runs a stdio server works the same way):
+
+```bash
+claude mcp add postero -- pstr mcp
+```
+
+### Tiers
+
+Capabilities are granted one tier at a time under `agent.tiers`. Only `read`
+and `draft` are on by default.
+
+| Tier | MCP tools | What happens |
+| --- | --- | --- |
+| `read` | `search_messages`, `read_message`, `read_thread`, `list_my_proposals` | Sanitized, redacted mail in scope. Reading does not mark mail read. |
+| `draft` | `create_draft`, `update_draft` | Drafts labelled `ai-draft`. An agent can edit only its own drafts, and never while a send is pending. |
+| `organize` | `archive`, `add_label`, `snooze`, `mark_read`, `propose_unsubscribe` | With `approve_organize: true` (the default) these become proposals. Otherwise they apply at once. Unsubscribing is always a proposal, one list at a time; a list that unsubscribes by mail also needs `send` and counts against `allowed_recipients` and `max_sends_per_hour`. |
+| `send` | `request_send` | Always a proposal: the draft leaves only after you approve it. It is bounded by `allowed_recipients` and `max_sends_per_hour`. |
+
+No tool can approve a proposal or read the audit log.
+
+### The approval queue
+
+Proposals wait for you in two places:
+
+- **TUI**: press `P`. The panel lists pending proposals with what each one
+  really touches: the messages an organize action names, the URL or the
+  address, subject and body an unsubscribe goes to, and for a send the full
+  envelope and the body exactly as it is sent (`space` and `b` scroll a long
+  one). `y` approves and `n` rejects. A send is refused if its draft changed
+  after it was shown, if its recipients do not all fit on screen, or until every
+  line of its body has been on screen. The footer shows how many proposals are
+  waiting.
+- **CLI**:
+
+```bash
+pstr agent proposals                 # pending; --status all|applied|rejected|failed, --format json
+pstr agent approve prop-…            # archive/label/snooze/mark read apply at once
+pstr agent approve prop-… --yes      # a send or unsubscribe is shown first and needs --yes
+pstr agent reject prop-…
+pstr agent audit --limit 100         # what agents did, newest first
+```
+
+An approved send goes to the Outbox. It leaves with the next flush: the TUI,
+the menu bar icon or `pstr outbox flush`. Before it is queued, the draft is
+checked again: it must still be an agent draft in scope, and every recipient
+must still pass the allowlist.
+
+### What the agent sees
+
+Mail is written by strangers, and the agent reading it holds tools. Everything
+an agent reads goes through the same defenses as the
+[digest](#mail-is-untrusted-input), plus a few more:
+
+- **Scope.** The agent sees only mail from `agent.accounts` (all accounts when
+  empty), never mail with an `exclude_labels` label (`private` by default),
+  and never the trash. Searches leave spam out unless the agent asks for the
+  spam mailbox by name. Mail out of scope and mail that does not exist return
+  the same "not found", so an agent cannot probe for it.
+- **Neutralized.** Instruction-shaped lines, chat-template markers and
+  invisible or bidi characters are removed from bodies and headers. The HTML
+  part is read the way the reader shows it, without content the sender hid.
+  Every result is labelled as untrusted data.
+- **Redacted** (`redact_secrets`, on by default). One-time codes, sign-in,
+  reset and magic links, passwords, tokens and card numbers are masked before
+  the agent sees them. Reply drafts quote only that redacted text, so an agent
+  cannot mail out a code it was never shown, and a search finds only text the
+  agent is shown, so it cannot guess a masked code one search at a time.
+- **Bounded.** Bodies are cut at `max_body_chars`. Senders are rated
+  `verified`, `unverified` or `suspicious` from the server's DKIM/SPF/DMARC
+  verdict and from how the From line is built.
+
+### Audit log
+
+Every agent call is recorded with its time, the agent's name (`triage`, or
+`mcp:` followed by the name the MCP client gives, so no client can pass as
+triage or as you), the action, clipped arguments, the outcome (`ok`, `denied`
+or `error`) and the messages it touched. What an agent tried and was refused —
+a tool the policy switches off, a tool that does not exist, arguments that do
+not validate — is recorded as `denied` too. Decisions are recorded as `human`. The
+log is kept next to your mail: in the SQLite database, or under
+`<data_path>/agent/` with the file backend, owner-only in both cases. Read it
+with `pstr agent audit`.
+
+### Triage
+
+`pstr agent run` has the configured AI look at unread inbox mail once and
+suggest archive, label, snooze, mark read or unsubscribe actions, plus reply
+drafts. Every suggestion is filed as a proposal or an `ai-draft`, whatever
+`approve_organize` says. Triage never sends and never approves. The model sees
+messages under aliases rather than real ids. Its answer is parsed strictly, and
+an action on mail it was not shown, or of any other kind, is dropped and listed
+under *Skipped*. Each message is triaged once: mail an earlier run considered is
+not shown again.
+
+The AI template is chosen from `agent.triage_template`, else the only template
+with `mode: triage`, else the only configured provider. The template's
+`provider`, `temperature` and `system_prompt` are used. Triage builds its own
+prompt, and its security rules are always appended. With `triage_template` set,
+and `read` plus `draft` or `organize` granted, the
+[menu bar icon](#menu-bar-icon-macos) also runs triage in the background when
+new mail arrives.
+
+### Security model
+
+- **The agent never sends.** A send is a proposal, bounded by an allowlist and
+  an hourly limit, and checked again when you approve it.
+- **The agent never approves.** Deciding proposals and reading the audit log
+  are not MCP tools. Only the TUI and `pstr agent` can do them.
+- **Only real tags.** `add_label` refuses mailbox names such as `outbox`, which
+  would queue a draft for sending, as well as `ai-draft` and IMAP flags.
+- **Only its own drafts.** An agent edits only drafts it wrote (`ai-draft`),
+  never yours, and never one with a pending send.
+- **Hostile arguments are refused.** Control characters, header injection and
+  bidi overrides in anything an agent sends are rejected. Recipients must be
+  single valid addresses.
+- **The human sees the truth.** Summaries, reasons and agent names are shown as
+  untrusted text, sanitized for the terminal, next to what the action really
+  touches.
+
+This limits what a steered agent can do. It cannot make a model immune to what
+it reads, which is why sending always goes through you.
+
 ## Menu bar icon (macOS)
 
 Postero can sit in the macOS menu bar showing how much unread mail is waiting,
@@ -328,11 +575,18 @@ inbox is clean. Its menu reports the last sync, offers **Sync now**, and quits.
 Reading mail in the TUI updates the badge within seconds — the count comes from
 the local store, not from the last sync.
 
+It also syncs the moment a server announces new mail (IMAP IDLE), sends
+scheduled mail and retries failed sends from the Outbox, and brings snoozed mail
+back on time — so a message scheduled for the morning goes out even when the
+TUI is closed. With `agent.triage_template` set, new mail is also
+[triaged](#triage) in the background. Its suggestions wait in the approval
+queue, and a failed run is noted in the menu.
+
 Tune it under `tray:` in the config:
 
 ```yaml
 tray:
-  sync_interval_minutes: 5   # how often to fetch mail
+  sync_interval_minutes: 5   # how often to fetch mail besides IDLE
   show_zero: false           # keep the badge visible on an empty inbox
 ```
 
@@ -436,6 +690,21 @@ ai:
 
 Trigger it from the TUI (`:reply-ai`, `:compose-ai`, or the `r`-then-AI flow) or the CLI (`pstr reply ai …`, `pstr compose ai …`). See [`postero.yaml.example`](postero.yaml.example) for a fuller AI section.
 
+To go the other way, with an agent working on your mailbox instead of Postero calling a model, see [AI agents (MCP)](#ai-agents-mcp). The `agent:` section of the config bounds it:
+
+```yaml
+agent:
+  tiers: [read, draft]            # add organize and send to grant more
+  accounts: []                    # empty = every account
+  exclude_labels: [private]       # never shown to an agent
+  approve_organize: true          # organize actions wait for approval
+  allowed_recipients: ["@example.com"]  # sends may only go here
+  max_sends_per_hour: 10          # 0 = no send proposals at all
+  redact_secrets: true            # mask codes, reset links, passwords, cards
+  max_body_chars: 8000
+  triage_template: "triage"       # pstr agent run; also the menu bar icon on new mail
+```
+
 ### Secret storage
 
 Postero keeps every secret out of `config.yaml`. There are exactly two places a secret can live:
@@ -503,6 +772,14 @@ pstr auth delete personal
 - `spam` - Mark a message as spam
 - `digest` - Summarize unread mail with AI and say what needs a reply
 - `tray` - Show unread mail in the macOS menu bar (`tray install` / `tray uninstall` manage the login agent)
+- `unsubscribe <id>` - Show how a list lets you leave; `--yes` does it (a web-only list's URL is printed, never visited)
+- `snooze <id> <when>` - Hide a message from the inbox until a later time
+- `outbox` - List queued mail; `outbox flush` sends what is due and wakes snoozed mail; `outbox cancel <id>` turns one back into a draft
+- `rules` - List the filing rules; `rules apply [--mailbox inbox] [--account …] [--yes]` runs them over stored mail
+- `invite <id> accept|decline|tentative` - Answer a meeting invitation
+- `thread <id>` - Print a whole conversation oldest first (`--format json`, `--limit`)
+- `mcp` - Serve the mailbox to an AI agent over MCP on stdin/stdout (`claude mcp add postero -- pstr mcp`)
+- `agent` - The human side of AI agents: `agent proposals`, `agent approve <id> [--yes]`, `agent reject <id>`, `agent audit`, `agent run` (triage once) — see [AI agents](#ai-agents-mcp)
 
 `auth` subcommands manage saved credentials and OAuth2 logins:
 
@@ -539,6 +816,9 @@ pstr trash msg-001 msg-002
 pstr search invoice --format json | jq -r '.[].id' | pstr archive --stdin-ids
 pstr delete msg-999
 pstr archive msg-001
+pstr compose --to anna@example.com --subject "Plan" --body "See you" --send-at "tomorrow 9:00"
+pstr snooze msg-001 "fri 10:00"
+pstr unsubscribe msg-042 --yes
 ```
 
 ## Architecture

@@ -41,6 +41,22 @@ type messageServiceStub struct {
 	lastSearch        models.SearchCriteria
 	composedDraftID   string
 	updatedDraftCall  *models.UpdateMessageRequest
+
+	unsubscribeCalls []string
+	unsubscribeFrom  string
+	unsubscribe      models.UnsubscribeResult
+	unsubscribeErr   error
+	inviteResponses  []models.CalendarResponse
+	inviteFrom       string
+	snoozeCalls      map[string]time.Time
+	wakeCalls        int
+	queueCalls       map[string]time.Time
+	cancelCalls      []string
+	flushCalls       int
+	flushReport      models.OutboxReport
+	knownAddresses   []string
+	decrypted        *models.Message
+	decryptCalls     []string
 }
 
 type draftAssistantStub struct {
@@ -251,6 +267,61 @@ func (s *messageServiceStub) RestoreMessage(_ context.Context, snapshot *models.
 
 func (s *messageServiceStub) AddLabel(_ context.Context, id, label string) (*models.Message, error) {
 	return &models.Message{ID: id, Labels: []string{label}}, nil
+}
+
+func (s *messageServiceStub) Unsubscribe(_ context.Context, id, from string) (models.UnsubscribeResult, error) {
+	s.unsubscribeCalls = append(s.unsubscribeCalls, id)
+	s.unsubscribeFrom = from
+	return s.unsubscribe, s.unsubscribeErr
+}
+
+func (s *messageServiceStub) RespondToInvitation(_ context.Context, _, from string, response models.CalendarResponse) error {
+	s.inviteResponses = append(s.inviteResponses, response)
+	s.inviteFrom = from
+	return nil
+}
+
+func (s *messageServiceStub) Snooze(_ context.Context, id string, until time.Time) (*models.Message, error) {
+	if s.snoozeCalls == nil {
+		s.snoozeCalls = map[string]time.Time{}
+	}
+	s.snoozeCalls[id] = until
+	return &models.Message{ID: id, Labels: []string{models.SnoozedLabel}, Meta: models.MessageMeta{SnoozedUntil: until}}, nil
+}
+
+func (s *messageServiceStub) WakeSnoozed(context.Context, time.Time) (int, error) {
+	s.wakeCalls++
+	return 0, nil
+}
+
+func (s *messageServiceStub) QueueMessage(_ context.Context, id string, sendAt time.Time) (*models.Message, error) {
+	if s.queueCalls == nil {
+		s.queueCalls = map[string]time.Time{}
+	}
+	s.queueCalls[id] = sendAt
+	return &models.Message{ID: id, Labels: []string{models.OutboxLabel}, Meta: models.MessageMeta{SendAt: sendAt}}, nil
+}
+
+func (s *messageServiceStub) CancelQueued(_ context.Context, id string) (*models.Message, error) {
+	s.cancelCalls = append(s.cancelCalls, id)
+	return &models.Message{ID: id, IsDraft: true, Labels: []string{"draft"}}, nil
+}
+
+func (s *messageServiceStub) FlushOutbox(context.Context, time.Time) (models.OutboxReport, error) {
+	s.flushCalls++
+	return s.flushReport, nil
+}
+
+func (s *messageServiceStub) KnownAddresses(context.Context, int) ([]string, error) {
+	return s.knownAddresses, nil
+}
+
+func (s *messageServiceStub) DecryptMessage(_ context.Context, id string) (*models.Message, error) {
+	if s.decrypted == nil {
+		return nil, errors.New("not encrypted")
+	}
+	s.decryptCalls = append(s.decryptCalls, id)
+	return s.decrypted, nil
 }
 
 func testModel() Model {
@@ -532,6 +603,9 @@ func (s *messageServiceStub) filterMessages(criteria models.SearchCriteria) []*m
 			continue
 		}
 		if len(criteria.Labels) > 0 && !containsAllLabels(msg.Labels, criteria.Labels) {
+			continue
+		}
+		if criteria.ThreadID != "" && msg.ThreadID != criteria.ThreadID {
 			continue
 		}
 		filtered = append(filtered, msg)

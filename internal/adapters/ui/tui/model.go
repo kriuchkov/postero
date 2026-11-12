@@ -13,6 +13,7 @@ import (
 	"github.com/kriuchkov/postero/internal/config"
 	"github.com/kriuchkov/postero/internal/core/models"
 	"github.com/kriuchkov/postero/internal/core/ports"
+	"github.com/kriuchkov/postero/pkg/maildoc"
 )
 
 // SessionState defines the active pane.
@@ -42,6 +43,7 @@ type Model struct {
 	assistant        ports.DraftAssistant
 	syncer           ports.MailboxSyncer
 	seeder           ports.MailboxSeeder
+	watcher          ports.MailWatcher
 	allMessages      []*models.Message
 	sidebarTagSource []*models.Message
 	messages         []*models.Message
@@ -76,34 +78,53 @@ type Model struct {
 	composeDiscardArmed bool
 	searchInput         textinput.Model
 	// AI reply popup: a modal prompt to hand the agent an instruction.
-	aiPromptActive     bool
-	aiPromptReplyAll   bool
-	aiPromptInput      textinput.Model
-	commandActive      bool
-	commandDraft       string
-	commandHistory     []string
-	commandHistoryIx   int
-	searchActive       bool
-	searchQuery        string
-	searchDebouncing   bool
-	searchToken        int
-	pendingUndo        *undoState
-	undoToken          int
-	contentViewport    viewport.Model
-	contentMessageID   string
-	renderedBody       string // cached getFilteredBody result for renderedBodyID
-	renderedBodyID     string // message ID the cached body belongs to
-	wrappedBody        string // renderedBody soft-wrapped to wrappedBodyWidth
-	wrappedBodyWidth   int    // viewport width the wrapped body was built for
-	wrappedBodyExpand  bool   // whether the cached wrap used expanded (full) URLs
-	expandURLs         bool   // reader shows full URLs instead of collapsed labels
-	pendingMotion      string
-	pendingCount       string
-	lastAction         repeatableAction
-	announceSearchKind searchByKind
-	announceSearchTerm string
-	visualActive       bool
-	visualAnchor       int
+	aiPromptActive    bool
+	aiPromptReplyAll  bool
+	aiPromptInput     textinput.Model
+	commandActive     bool
+	commandDraft      string
+	commandHistory    []string
+	commandHistoryIx  int
+	searchActive      bool
+	searchQuery       string
+	searchDebouncing  bool
+	searchToken       int
+	pendingUndo       *undoState
+	undoToken         int
+	contentViewport   viewport.Model
+	contentMessageID  string
+	renderedDoc       *maildoc.Document // cached parsed body for renderedBodyID
+	renderedBodyID    string            // message ID the cached body belongs to
+	wrappedBody       string            // renderedDoc laid out for wrappedBodyWidth
+	readerLinks       []readerLink      // the links in wrappedBody, for the link panel
+	wrappedBodyWidth  int               // viewport width the wrapped body was built for
+	wrappedBodyExpand bool              // whether the cached wrap used expanded (full) URLs
+	expandURLs        bool              // reader shows full URLs instead of collapsed labels
+	threadView        bool              // the reader shows the whole conversation
+	choice            *choicePrompt     // an open one-key prompt
+	pendingSend       *pendingSend      // a sent message still inside its undo window
+	sendToken         int               // identifies the latest pendingSend
+	outboxFlushing    bool              // an outbox pass is running
+	knownAddresses    []string          // recipient completions for this compose session
+	// Attachment panel (v) and a text attachment shown in the reader.
+	attachmentPanelActive bool
+	attachmentCursor      int
+	attachments           []*models.Attachment
+	preview               *attachmentPreview
+	linkPanelActive       bool // the reader's link list is open
+	linkPanelCursor       int  // selected row in the link list
+	pendingMotion         string
+	pendingCount          string
+	lastAction            repeatableAction
+	announceSearchKind    searchByKind
+	announceSearchTerm    string
+	visualActive          bool
+	visualAnchor          int
+
+	// agent is what AI agents asked for (nil when no agent is set up);
+	// agentPanel is the human review of it (P).
+	agent      ports.AgentService
+	agentPanel agentPanelState
 
 	// Compose inputs
 	toInput      textinput.Model
@@ -131,6 +152,11 @@ type Dependencies struct {
 	Assistant ports.DraftAssistant
 	Syncer    ports.MailboxSyncer
 	Seeder    ports.MailboxSeeder
+	// Watcher, when set, syncs as soon as the server announces new mail.
+	Watcher ports.MailWatcher
+	// Agent, when set, lets the human review what AI agents proposed. The
+	// TUI only lists and decides proposals; it never acts as an agent.
+	Agent ports.AgentService
 }
 
 // newModel wires the starting UI state from injected dependencies plus the
@@ -158,6 +184,8 @@ func newModel(deps Dependencies) Model {
 		assistant:        deps.Assistant,
 		syncer:           deps.Syncer,
 		seeder:           deps.Seeder,
+		watcher:          deps.Watcher,
+		agent:            deps.Agent,
 		allMessages:      []*models.Message{},
 		sidebarTagSource: []*models.Message{},
 		messages:         []*models.Message{},
@@ -228,7 +256,7 @@ func newModel(deps Dependencies) Model {
 // applyAccountsFromConfig refreshes account-derived UI state (sidebar rows,
 // account names, default sender) after the config changes.
 func (m *Model) applyAccountsFromConfig(cfg *config.Config) {
-	items := []string{"Inbox", "Sent", "Drafts", "Archive", "Trash", "Spam"}
+	items := []string{"Inbox", "Sent", "Drafts", "Archive", "Trash", "Spam", "Outbox", "Snoozed"}
 	names := []string{}
 	emails := map[string]string{}
 	if cfg != nil {
@@ -260,7 +288,7 @@ func (m *Model) applyAccountsFromConfig(cfg *config.Config) {
 // instead of attempting a real IMAP sync.
 func (m *Model) applyDemoAccount() {
 	name, email := models.DemoAccountName, models.DemoAccountEmail
-	m.sidebarItems = []string{"Inbox", "Sent", "Drafts", "Archive", "Trash", "Spam", "", "Accounts:", "  " + name}
+	m.sidebarItems = []string{"Inbox", "Sent", "Drafts", "Archive", "Trash", "Spam", "Outbox", "Snoozed", "", "Accounts:", "  " + name}
 	m.accountNames = []string{name}
 	m.accountEmails = map[string]string{name: email}
 	m.defaultAcctID = name
@@ -276,10 +304,13 @@ func (m Model) Init() tea.Cmd {
 	// background (also purging any leftover demo data) and refreshes the list
 	// when it lands, so the inbox still populates without a manual refresh —
 	// e.g. right after clearing the local store.
+	// Maintenance (waking snoozed mail, sending what the outbox has due) runs
+	// right away and then on a timer.
+	maintenance := func() tea.Msg { return maintenanceTickMsg{} }
 	if m.canSyncAccounts() {
-		return tea.Batch(m.fetchMessages(), m.syncAccountsCmd())
+		return tea.Batch(m.fetchMessages(), m.syncAccountsCmd(), maintenance, m.watchMailCmd())
 	}
-	return m.fetchMessages()
+	return tea.Batch(m.fetchMessages(), maintenance)
 }
 
 func (m Model) selectedAccountID() (string, bool) {

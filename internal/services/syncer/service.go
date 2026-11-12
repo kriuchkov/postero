@@ -20,10 +20,24 @@ const (
 type Service struct {
 	store       ports.MessageRepository
 	imapFactory func() ports.IMAPRepository
+	rules       []models.MailRule
+	crypto      ports.MessageCrypto
 }
 
 func NewService(store ports.MessageRepository, imapFactory func() ports.IMAPRepository) *Service {
 	return &Service{store: store, imapFactory: imapFactory}
+}
+
+// WithCrypto verifies the signatures of signed mail as it is synced.
+func (s *Service) WithCrypto(crypto ports.MessageCrypto) *Service {
+	s.crypto = crypto
+	return s
+}
+
+// WithRules files newly synced mail by the given rules.
+func (s *Service) WithRules(rules []models.MailRule) *Service {
+	s.rules = rules
+	return s
 }
 
 // SyncAccounts pulls every target mailbox and persists the fetched messages.
@@ -79,7 +93,12 @@ func (s *Service) syncTarget(ctx context.Context, target models.SyncTarget) ([]*
 
 	for _, msg := range messages {
 		s.adoptMessage(msg, target.AccountName)
-		s.mergeLocalState(ctx, msg)
+		if !s.mergeLocalState(ctx, msg) {
+			// Rules file mail once, when it first arrives; after that the
+			// user's own moves are what count.
+			models.ApplyRules(s.rules, msg)
+		}
+		s.verifySignature(ctx, msg)
 	}
 	if err := s.persist(ctx, target.AccountName, messages); err != nil {
 		return nil, err
@@ -117,12 +136,13 @@ func (s *Service) adoptMessage(msg *models.Message, accountName string) {
 	// are only unique within one account, so scope every ID by account. Otherwise
 	// the same message delivered to two accounts (identical Message-ID) would
 	// collide into a single row and flip account_id on each sync.
-	if scoped := scopeMessageID(msg.ID, accountName); scoped != msg.ID {
-		if msg.ThreadID == msg.ID {
-			msg.ThreadID = scoped
-		}
-		msg.ID = scoped
+	// Threads are scoped the same way: a conversation is filed under its root
+	// Message-ID, which also names the root message itself.
+	if msg.ThreadID == "" {
+		msg.ThreadID = msg.ID
 	}
+	msg.ID = scopeMessageID(msg.ID, accountName)
+	msg.ThreadID = scopeMessageID(msg.ThreadID, accountName)
 	if msg.IsDraft {
 		msg.Labels = append(msg.Labels, "draft")
 	} else {
@@ -132,15 +152,16 @@ func (s *Service) adoptMessage(msg *models.Message, accountName string) {
 
 // mergeLocalState carries local-only message state from the stored copy onto a
 // freshly fetched one, so persisting the fetch doesn't undo the user's actions.
+// It reports whether a stored copy existed.
 // IMAP is fetch-only for now — moving a message to trash, archiving, marking as
 // spam/read/starred all happen purely in the local store and never reach the
 // server — so without this merge every sync would resurrect trashed messages
 // back into the inbox (the upsert overwrites labels and flags wholesale). The
 // server stays authoritative for content; the local copy for state.
-func (s *Service) mergeLocalState(ctx context.Context, msg *models.Message) {
+func (s *Service) mergeLocalState(ctx context.Context, msg *models.Message) bool {
 	existing, err := s.store.GetByID(ctx, msg.ID)
 	if err != nil || existing == nil {
-		return
+		return false
 	}
 	msg.IsDeleted = msg.IsDeleted || existing.IsDeleted
 	msg.IsSpam = msg.IsSpam || existing.IsSpam
@@ -156,6 +177,19 @@ func (s *Service) mergeLocalState(ctx context.Context, msg *models.Message) {
 	if len(existing.Labels) > 0 {
 		msg.Labels = append([]string{}, existing.Labels...)
 	}
+	// A signature already found valid stays valid; one that could not be
+	// checked is checked again, since the signer's key may have been
+	// imported since.
+	if existing.Meta.Crypto != nil && existing.Meta.Crypto.SignatureValid {
+		msg.Meta.Crypto = existing.Meta.Crypto
+		msg.Signed = nil
+	}
+	// Snoozing and answers to invitations are local-only too.
+	msg.Meta.SnoozedUntil = existing.Meta.SnoozedUntil
+	if msg.Meta.Calendar != nil && existing.Meta.Calendar != nil {
+		msg.Meta.Calendar.Response = existing.Meta.Calendar.Response
+	}
+	return true
 }
 
 // scopeMessageID prefixes a message ID with the owning account so IDs stay unique
@@ -169,4 +203,19 @@ func scopeMessageID(id, accountName string) string {
 		return "imap-" + accountName + "-" + after
 	}
 	return accountName + "-" + id
+}
+
+// verifySignature checks a signed message against the local keyring and
+// records the verdict. The signed bytes are dropped afterwards: they are only
+// carried for this check and never stored.
+func (s *Service) verifySignature(ctx context.Context, msg *models.Message) {
+	signed := msg.Signed
+	msg.Signed = nil
+	if signed == nil || s.crypto == nil || msg.Meta.Crypto == nil {
+		return
+	}
+	verdict := s.crypto.Verify(ctx, *signed)
+	msg.Meta.Crypto.SignatureValid = verdict.Valid
+	msg.Meta.Crypto.Signer = verdict.Signer
+	msg.Meta.Crypto.SignatureError = verdict.Problem
 }

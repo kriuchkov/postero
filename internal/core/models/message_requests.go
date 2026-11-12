@@ -14,6 +14,10 @@ type CreateMessageRequest struct {
 	HTML        string        `json:"html,omitempty"`
 	Labels      []string      `json:"labels,omitempty"`
 	Attachments []*Attachment `json:"attachments,omitempty"`
+	// ThreadID and Meta carry a reply's place in its conversation (and its
+	// In-Reply-To/References headers) from the draft to the sent message.
+	ThreadID string      `json:"thread_id,omitempty"`
+	Meta     MessageMeta `json:"meta,omitzero"`
 }
 
 // UpdateMessageRequest contains fields that may be updated on an existing draft.
@@ -42,7 +46,9 @@ type SearchCriteria struct {
 	IsStarred *bool
 	IsDeleted *bool
 	AccountID string
-	Labels    []string
-	Limit     int
-	Offset    int
+	// ThreadID limits the result to one conversation.
+	ThreadID string
+	Labels   []string
+	Limit    int
+	Offset   int
 }

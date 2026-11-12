@@ -18,11 +18,16 @@ import (
 	"github.com/kriuchkov/postero/internal/core/models"
 	"github.com/kriuchkov/postero/pkg/compose"
 	"github.com/kriuchkov/postero/pkg/format"
+	"github.com/kriuchkov/postero/pkg/maildoc"
 )
 
 //nolint:nestif // central TUI state machine is intentionally structured as a single dispatcher.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
+
+	if next, agentCmd, handled := m.updateAgent(msg); handled {
+		return next, agentCmd
+	}
 
 	if m.aiPromptActive {
 		if keyMsg, ok := msg.(tea.KeyMsg); ok {
@@ -37,6 +42,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.aiPromptInput, cmd = m.aiPromptInput.Update(msg)
 		return m, cmd
+	}
+
+	if m.linkPanelActive {
+		if keyMsg, ok := msg.(tea.KeyMsg); ok {
+			return m.updateLinkPanel(keyMsg)
+		}
+	}
+	if m.choice != nil {
+		if keyMsg, ok := msg.(tea.KeyMsg); ok {
+			return m.updateChoice(keyMsg)
+		}
+	}
+	if m.attachmentPanelActive {
+		if keyMsg, ok := msg.(tea.KeyMsg); ok {
+			return m.updateAttachmentPanel(keyMsg)
+		}
 	}
 
 	if m.commandActive {
@@ -82,6 +103,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch {
 			case !m.composeEditing && isSingleRune(msg, ':'):
 				m.openCommandPrompt()
+				return m, nil
+			case m.composeEditing && m.focusIndex == 1 && msg.Type == tea.KeyTab && m.completeRecipient():
 				return m, nil
 			case key.Matches(msg, m.keys.Esc) && m.composeEditing:
 				m.clearPendingCount()
@@ -164,8 +187,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			case key.Matches(msg, m.keys.Send) && m.activeDraft != nil:
 				m.clearPendingCount()
-				if m.sendActiveDraftNow() {
-					return m, m.closeComposeToList("Message sent")
+				if sendCmd, ok := m.sendActiveDraft(); ok {
+					return m, sendCmd
 				}
 				return m, nil
 			}
@@ -264,7 +287,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.fetchMessages()
 			}
 			return m, m.searchDebounceCmd()
-		case messagesLoadedMsg, loadingTickMsg, undoExpiredMsg, tea.WindowSizeMsg, searchDebounceMsg, syncCompletedMsg, demoSeededMsg, attachmentsSavedMsg:
+		case messagesLoadedMsg, loadingTickMsg, undoExpiredMsg, tea.WindowSizeMsg, searchDebounceMsg, syncCompletedMsg, demoSeededMsg, attachmentsSavedMsg, externalOpenedMsg,
+			unsubscribedMsg, invitationAnsweredMsg, outboxDueMsg, outboxFlushedMsg, maintenanceTickMsg, maintenanceDoneMsg,
+			mailArrivedMsg, watchRetryMsg, decryptedMsg:
 			// Let async runtime messages flow to the main dispatcher below.
 		default:
 			m.searchInput, cmd = m.searchInput.Update(msg)
@@ -288,7 +313,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		switch {
 		case keyMatches(msg, m.keys.Quit):
-			return m, tea.Quit
+			return m, m.quitCmd()
 		case isSingleRune(msg, ':'):
 			m.openCommandPrompt()
 			return m, nil
@@ -315,6 +340,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.prepareFreshMessageFetch()
 				return m, m.fetchMessages()
 			}
+		case keyMatches(msg, m.keys.Agent):
+			m.clearPendingCount()
+			return m.openAgentPanel()
+		case keyMatches(msg, m.keys.Undo) && m.pendingSend != nil && m.state != stateCompose:
+			m.clearPendingCount()
+			return m.undoSend()
 		case keyMatches(msg, m.keys.Undo) && m.pendingUndo != nil:
 			m.clearPendingCount()
 			snapshots := m.pendingUndo.snapshots()
@@ -538,6 +569,66 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.setStatus("Collapsed URLs")
 			}
 			return m, nil
+		case keyMatches(msg, m.keys.Decrypt):
+			m.clearPendingCount()
+			if m.state == stateList || m.state == stateContent {
+				return m.decryptSelected()
+			}
+			return m, nil
+		case keyMatches(msg, m.keys.Files):
+			m.clearPendingCount()
+			if m.state == stateList || m.state == stateContent {
+				m.openAttachmentPanel()
+			}
+			return m, nil
+		case keyMatches(msg, m.keys.Esc) && m.preview != nil && m.state == stateContent:
+			m.preview = nil
+			m.syncContentViewport(true)
+			m.setStatus("Back to the message")
+			return m, nil
+		case keyMatches(msg, m.keys.Unsub):
+			m.clearPendingCount()
+			if m.state == stateList || m.state == stateContent {
+				m.openUnsubscribePrompt()
+			}
+			return m, nil
+		case keyMatches(msg, m.keys.Snooze):
+			m.clearPendingCount()
+			if m.state == stateList || m.state == stateContent {
+				m.openSnoozePrompt()
+			}
+			return m, nil
+		case keyMatches(msg, m.keys.Invite):
+			m.clearPendingCount()
+			if m.state == stateList || m.state == stateContent {
+				m.openInvitationPrompt()
+			}
+			return m, nil
+		case keyMatches(msg, m.keys.Thread):
+			m.clearPendingCount()
+			if m.state != stateContent {
+				return m, nil
+			}
+			m.threadView = !m.threadView
+			m.syncContentViewport(true)
+			if m.threadView {
+				m.setStatus("Showing the whole conversation")
+			} else {
+				m.setStatus("Showing this message")
+			}
+			return m, nil
+		case keyMatches(msg, m.keys.Links):
+			m.clearPendingCount()
+			if m.state == stateContent {
+				m.openLinkPanel()
+			}
+			return m, nil
+		case keyMatches(msg, m.keys.SafeView):
+			m.clearPendingCount()
+			if m.state != stateList && m.state != stateContent {
+				return m, nil
+			}
+			return m.openSafeView()
 		case keyMatches(msg, m.keys.ReplyAI):
 			m.clearPendingCount()
 			if m.state != stateList && m.state != stateContent {
@@ -557,7 +648,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.clearPendingCount()
 			if selected, ok := m.selectedMessage(); ok {
 				draft := compose.BuildReply(&selected, compose.ReplyOptions{Self: []string{m.senderForAccount(selected.AccountID)}})
-				m.enterComposeState(&models.Message{AccountID: selected.AccountID, From: m.senderForAccount(selected.AccountID), ThreadID: draft.ThreadID, Subject: draft.Subject, To: draft.To, Cc: draft.Cc, Body: draft.Body}, 3)
+				m.enterComposeState(&models.Message{AccountID: selected.AccountID, From: m.senderForAccount(selected.AccountID), ThreadID: draft.ThreadID, Meta: draft.Meta(), Subject: draft.Subject, To: draft.To, Cc: draft.Cc, Body: draft.Body}, 3)
 				m.setComposeContext("Reply", "Type above the quoted message.")
 				m.composeEditing = true
 				m.moveReplyCursorToStart()
@@ -567,7 +658,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.clearPendingCount()
 			if selected, ok := m.selectedMessage(); ok {
 				draft := compose.BuildReply(&selected, compose.ReplyOptions{ReplyAll: true, Self: []string{m.senderForAccount(selected.AccountID)}})
-				m.enterComposeState(&models.Message{AccountID: selected.AccountID, From: m.senderForAccount(selected.AccountID), ThreadID: draft.ThreadID, Subject: draft.Subject, To: draft.To, Cc: draft.Cc, Body: draft.Body}, 3)
+				m.enterComposeState(&models.Message{AccountID: selected.AccountID, From: m.senderForAccount(selected.AccountID), ThreadID: draft.ThreadID, Meta: draft.Meta(), Subject: draft.Subject, To: draft.To, Cc: draft.Cc, Body: draft.Body}, 3)
 				m.setComposeContext("Reply all", "Type above the quoted message.")
 				m.composeEditing = true
 				m.moveReplyCursorToStart()
@@ -636,6 +727,37 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.prepareFreshMessageFetch()
 		return m, m.fetchMessages()
+	case decryptedMsg:
+		return m.handleDecrypted(msg), nil
+	case mailArrivedMsg:
+		return m.handleMailArrived(msg)
+	case watchRetryMsg:
+		return m, m.watchMailCmd()
+	case unsubscribedMsg:
+		return m.handleUnsubscribed(msg)
+	case invitationAnsweredMsg:
+		return m.handleInvitationAnswered(msg)
+	case outboxDueMsg:
+		return m.handleOutboxDue(msg)
+	case outboxFlushedMsg:
+		return m.handleOutboxFlushed(msg)
+	case maintenanceTickMsg:
+		// The agent proposal count rides the same tick: one cheap query, run
+		// in the background like the rest of the maintenance.
+		agentCount := m.agentCountCmd()
+		if maintenance := m.maintenanceCmd(); maintenance != nil {
+			return m, tea.Batch(agentCount, maintenance)
+		}
+		return m, tea.Batch(agentCount, maintenanceTickCmd())
+	case maintenanceDoneMsg:
+		return m.handleMaintenanceDone(msg)
+	case externalOpenedMsg:
+		if msg.err != nil {
+			m.setError("Could not open " + msg.what + ": " + msg.err.Error())
+		} else {
+			m.setStatus("Opened " + msg.what)
+		}
+		return m, nil
 	case attachmentsSavedMsg:
 		switch {
 		case msg.err != nil:
@@ -743,9 +865,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) enterComposeState(draft *models.Message, focusIndex int) {
+	if draft != nil && draft.ID == "" {
+		// A new draft (not one reopened from the store) starts with the
+		// account's signature under where the user types.
+		draft.Body = compose.WithSignature(draft.Body, m.signatureFor(draft.AccountID))
+	}
 	m.state = stateCompose
 	m.activeDraft = draft
 	m.composeBaseline = cloneMessage(draft)
+	m.loadKnownAddresses()
 	m.pendingMotion = ""
 	m.pendingCount = ""
 	m.toInput.SetValue(strings.Join(draft.To, ", "))
@@ -991,6 +1119,11 @@ func sidebarConsumesTagHotkey(m Model, msg tea.KeyMsg) bool {
 		keyMatches(msg, m.keys.Top) || keyMatches(msg, m.keys.Bottom) {
 		return false
 	}
+	// With an agent set up, P always reviews its proposals; a p-tag keeps
+	// its lowercase hotkey.
+	if m.agent != nil && keyMatches(msg, m.keys.Agent) {
+		return false
+	}
 	_, ok := findSidebarTagByHotkey(m, msg.Runes[0])
 	return ok
 }
@@ -1154,7 +1287,7 @@ func (m *Model) handleComposeMotion(msg tea.KeyMsg) bool {
 
 // gotoMailboxTargets maps the second key of a g-prefixed goto chord to a
 // mailbox command (vim-style: gi=inbox, gs=sent, gd=drafts, ga=archive,
-// gt=trash, g!=spam). Note: in the sidebar a tag hotkey can shadow the chord.
+// gt=trash, g!=spam, go=outbox, gz=snoozed). Note: in the sidebar a tag hotkey can shadow the chord.
 var gotoMailboxTargets = map[rune]string{
 	'i': "inbox",
 	's': "sent",
@@ -1162,6 +1295,8 @@ var gotoMailboxTargets = map[rune]string{
 	'a': "archive",
 	't': "trash",
 	'!': "spam",
+	'o': "outbox",
+	'z': "snoozed",
 }
 
 func (m *Model) handleBrowseMotion(msg tea.KeyMsg) (bool, tea.Cmd) {
@@ -1351,7 +1486,7 @@ func (m *Model) jumpToIndexedPosition(index int) tea.Cmd {
 		m.syncContentViewport(true)
 		return m.maybeFetchMoreMessages()
 	case stateContent:
-		lineCount := max(contentLineCount(m.currentMessageBody()), 1)
+		lineCount := max(contentLineCount(m.wrappedBody), 1)
 		m.contentViewport.SetYOffset(min(lineCount-1, index))
 		return nil
 	case stateCompose:
@@ -1371,10 +1506,12 @@ func (m Model) selectedMessage() (models.Message, bool) {
 	attachments := make([]*models.Attachment, 0, len(msg.Attachments))
 	for _, attachment := range msg.Attachments {
 		attachments = append(attachments, &models.Attachment{
-			Filename: attachment.Filename,
-			Size:     attachment.Size,
-			MimeType: attachment.MimeType,
-			Data:     append([]byte{}, attachment.Data...),
+			Filename:  attachment.Filename,
+			Size:      attachment.Size,
+			MimeType:  attachment.MimeType,
+			Data:      append([]byte{}, attachment.Data...),
+			ContentID: attachment.ContentID,
+			Inline:    attachment.Inline,
 		})
 	}
 	return models.Message{
@@ -1397,6 +1534,10 @@ func (m Model) selectedMessage() (models.Message, bool) {
 		Labels:      append([]string{}, msg.Labels...),
 		Size:        msg.Size,
 		Attachments: attachments,
+		UID:         msg.UID,
+		Mailbox:     msg.Mailbox,
+		Flags:       msg.Flags,
+		Meta:        msg.Meta.Clone(),
 	}, true
 }
 
@@ -1707,6 +1848,8 @@ func (m *Model) persistActiveDraft(ctx context.Context) (*models.Message, error)
 			Subject:   subject,
 			Body:      body,
 			Labels:    []string{"draft"},
+			ThreadID:  m.activeDraft.ThreadID,
+			Meta:      m.activeDraft.Meta.Clone(),
 		})
 		if err != nil {
 			return nil, err
@@ -1781,17 +1924,22 @@ func (m *Model) removeMessageAtCursor() {
 }
 
 func (m *Model) syncContentViewport(reset bool) {
-	// Recompute the (possibly HTML→markdown converted) body once here, on the
-	// selection/content change, and cache it. View() runs on every keystroke and
-	// spinner tick, so it must never re-parse the message body itself.
-	m.renderedBody = m.computeMessageBody()
+	// A decrypted message or attachment preview belongs to the message it was
+	// opened on; leaving that message drops it from memory.
+	if m.preview != nil && m.preview.messageID != m.currentMessageID() {
+		m.preview = nil
+	}
+	// Parse the body once here, on the selection/content change, and cache it.
+	// View() runs on every keystroke and spinner tick, so it must never re-parse
+	// the message body itself.
+	m.renderedDoc = m.computeMessageDocument()
 	m.renderedBodyID = m.currentMessageID()
-	body := m.renderedBody
-	if body == "" {
+	if m.renderedDoc == nil {
 		m.contentMessageID = ""
 		m.wrappedBody = ""
 		m.wrappedBodyWidth = 0
 		m.wrappedBodyExpand = m.expandURLs
+		m.readerLinks = nil
 		m.contentViewport.SetContent("")
 		m.contentViewport.YOffset = 0
 		return
@@ -1806,10 +1954,12 @@ func (m *Model) syncContentViewport(reset bool) {
 		bodyHeight = 1
 	}
 
-	// Turn URLs into OSC 8 hyperlinks and soft-wrap once here, then cache it, so the
-	// reader never runs a line off-screen, wrapped links still open in full, and
-	// View() never re-wraps a large body per frame.
-	m.wrappedBody = wrapReaderBody(body, bodyWidth, m.expandURLs)
+	// Lay the body out once here, then cache it, so the reader never runs a line
+	// off-screen, wrapped links still open in full, and View() never re-renders
+	// a large body per frame.
+	view := renderReaderDocument(m.renderedDoc, bodyWidth, m.expandURLs)
+	m.wrappedBody = view.text
+	m.readerLinks = view.links
 	m.wrappedBodyWidth = bodyWidth
 	m.wrappedBodyExpand = m.expandURLs
 
@@ -1824,43 +1974,65 @@ func (m *Model) syncContentViewport(reset bool) {
 	m.contentMessageID = currentID
 }
 
-// currentMessageBody returns the rendered body for the selected message. It
+// currentMessageDocument returns the parsed body of the selected message. It
 // serves the cached result populated by syncContentViewport whenever that cache
 // still belongs to the current message, so View() (called on every keystroke and
 // spinner tick) never re-parses HTML or shells out to an external filter.
-func (m Model) currentMessageBody() string {
+func (m Model) currentMessageDocument() *maildoc.Document {
 	id := m.currentMessageID()
-	if id != "" && id == m.renderedBodyID {
-		return m.renderedBody
+	if id != "" && id == m.renderedBodyID && m.renderedDoc != nil {
+		return m.renderedDoc
 	}
-	return m.computeMessageBody()
+	if doc := m.computeMessageDocument(); doc != nil {
+		return doc
+	}
+	return &maildoc.Document{}
 }
 
-func (m Model) computeMessageBody() string {
+// computeMessageDocument parses the selected message's body and appends its
+// attachment list; it returns nil when nothing is selected.
+func (m Model) computeMessageDocument() *maildoc.Document {
 	if len(m.messages) == 0 || m.listCursor < 0 || m.listCursor >= len(m.messages) {
-		return ""
+		return nil
 	}
 	msg := m.messages[m.listCursor]
 	if msg == nil {
-		return ""
+		return nil
 	}
 
-	body := m.getFilteredBody(msg)
-
-	if len(msg.Attachments) > 0 {
-		body += "\n\n---\nAttachments:\n"
-		var attachments strings.Builder
-		for _, att := range msg.Attachments {
-			sizeKB := att.Size / 1024
-			if sizeKB == 0 {
-				sizeKB = 1
-			}
-			fmt.Fprintf(&attachments, "- □ %s (%d KB)\n", att.Filename, sizeKB)
+	if m.preview != nil && m.preview.messageID == msg.ID {
+		return m.preview.doc
+	}
+	if m.threadView {
+		if thread := m.threadMessages(msg); len(thread) > 1 {
+			return m.threadDocument(thread, msg.ID)
 		}
-		body += attachments.String()
+	}
+	doc := m.getFilteredDocument(msg)
+	if count := m.threadSize(msg); count > 1 {
+		doc.Blocks = append([]maildoc.Block{threadNotice(count)}, doc.Blocks...)
 	}
 
-	return body
+	var items [][]maildoc.Block
+	for _, att := range msg.Attachments {
+		if att == nil || att.Inline {
+			continue // images embedded in the body are shown there, not listed
+		}
+		sizeKB := max(att.Size/1024, 1)
+		text := fmt.Sprintf("□ %s (%d KB)", att.Filename, sizeKB)
+		items = append(items, []maildoc.Block{{
+			Kind:    maildoc.BlockParagraph,
+			Inlines: []maildoc.Inline{{Kind: maildoc.InlineText, Text: text}},
+		}})
+	}
+	if len(items) > 0 {
+		doc.Blocks = append(doc.Blocks,
+			maildoc.Block{Kind: maildoc.BlockRule},
+			maildoc.Block{Kind: maildoc.BlockParagraph, Inlines: []maildoc.Inline{{Kind: maildoc.InlineText, Text: "Attachments:"}}},
+			maildoc.Block{Kind: maildoc.BlockList, Items: items, Start: 1},
+		)
+	}
+	return doc
 }
 
 func (m Model) currentMessageID() string {
@@ -1903,9 +2075,26 @@ func (m *Model) cycleComposeAccount(step int) {
 		index += len(m.accountNames)
 	}
 
+	previous := m.signatureFor(m.activeDraft.AccountID)
 	m.activeDraft.AccountID = m.accountNames[index]
 	m.activeDraft.From = m.senderForAccount(m.activeDraft.AccountID)
+	body := compose.ReplaceSignature(m.bodyInput.Value(), previous, m.signatureFor(m.activeDraft.AccountID))
+	m.activeDraft.Body = body
+	m.bodyInput.SetValue(body)
 	m.clearStatus()
+}
+
+// signatureFor is the configured signature of an account.
+func (m Model) signatureFor(accountID string) string {
+	if m.config == nil {
+		return ""
+	}
+	for _, account := range m.config.Accounts {
+		if strings.EqualFold(account.Name, accountID) {
+			return account.Signature
+		}
+	}
+	return ""
 }
 
 func (m *Model) applySearchFilter() {
@@ -2034,12 +2223,12 @@ func (m Model) executeCommandPrompt() (tea.Model, tea.Cmd) {
 			// Unsaved changes are already rejected by the guard above.
 			return m, m.closeComposeToList("Compose cancelled")
 		}
-		return m, tea.Quit
+		return m, m.quitCmd()
 	case "q!":
 		if m.state == stateCompose {
 			return m, m.closeComposeToList("Draft discarded")
 		}
-		return m, tea.Quit
+		return m, m.quitCmd()
 	case "w":
 		if m.state != stateCompose || m.activeDraft == nil {
 			m.setError("No draft to save")
@@ -2063,10 +2252,29 @@ func (m Model) executeCommandPrompt() (tea.Model, tea.Cmd) {
 			m.setError("No draft to send")
 			return m, nil
 		}
-		if m.sendActiveDraftNow() {
-			return m, m.closeComposeToList("Message sent")
+		if cmd, ok := m.sendActiveDraft(); ok {
+			return m, cmd
 		}
 		return m, nil
+	case "send-at", "send-later":
+		if m.state != stateCompose || m.activeDraft == nil {
+			m.setError("No draft to schedule")
+			return m, nil
+		}
+		return m, m.scheduleActiveDraft(argument)
+	case "unsend":
+		return m.unsendSelected()
+	case "snooze":
+		if strings.TrimSpace(argument) == "" {
+			m.openSnoozePrompt()
+			return m, nil
+		}
+		return m.snoozeCommand(argument)
+	case "unsubscribe":
+		m.openUnsubscribePrompt()
+		return m, nil
+	case "accept", "decline", "tentative":
+		return m.answerInvitationCommand(command), nil
 	case "c", "compose":
 		m.resetComposeState()
 		m.enterComposeState(&models.Message{AccountID: m.defaultAcctID, From: m.defaultFrom, Subject: "", To: []string{}, Body: ""}, 0)
@@ -2108,7 +2316,7 @@ func (m Model) executeCommandPrompt() (tea.Model, tea.Cmd) {
 		return m, nil
 	case "demo":
 		return m.enterDemoMode()
-	case "inbox", "sent", "drafts", "archive", "trash", "spam":
+	case "inbox", "sent", "drafts", "archive", "trash", "spam", "outbox", "snoozed":
 		if handled, cmd := m.switchMailbox(command); handled {
 			return m, cmd
 		}
@@ -2489,6 +2697,7 @@ func cloneMessage(message *models.Message) *models.Message {
 		Labels:    append([]string{}, message.Labels...),
 		ThreadID:  message.ThreadID,
 		Size:      message.Size,
+		Meta:      message.Meta.Clone(),
 	}
 }
 
@@ -2543,8 +2752,8 @@ func saveAttachmentsCmd(message models.Message) tea.Cmd {
 		}
 		saved := 0
 		for _, att := range attachments {
-			if att == nil || len(att.Data) == 0 {
-				continue
+			if att == nil || att.Inline || len(att.Data) == 0 {
+				continue // body images are part of the text, not files to save
 			}
 			if err := writeAttachmentNoClobber(dir, sanitizeAttachmentName(att.Filename), att.Data); err != nil {
 				return attachmentsSavedMsg{count: saved, dir: dir, err: err}

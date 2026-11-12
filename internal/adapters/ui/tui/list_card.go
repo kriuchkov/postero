@@ -163,9 +163,47 @@ func sanitizeWidthText(s string, keepNewlines bool) string {
 	if !changed {
 		return s
 	}
-	return strings.Map(func(r rune) rune {
-		return widthSafeRune(r, keepNewlines)
-	}, s)
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for _, r := range s {
+		if text, ok := emojiText(r); ok {
+			sb.WriteString(text)
+			continue
+		}
+		if mapped := widthSafeRune(r, keepNewlines); mapped >= 0 {
+			sb.WriteRune(mapped)
+		}
+	}
+	return sb.String()
+}
+
+// emojiText stands in for the symbols whose terminal width cannot be trusted
+// (see isWidthSafeRune) but whose meaning is worth keeping: a warning sign in
+// a subject is information, not decoration.
+func emojiText(r rune) (string, bool) {
+	switch r {
+	case '⚠':
+		return "(!)", true
+	case '✔', '✓', '☑':
+		return "v", true
+	case '✖', '✗', '✘':
+		return "x", true
+	case '➡':
+		return "->", true
+	case '⬅':
+		return "<-", true
+	case '✉':
+		return "mail", true
+	case '☎':
+		return "tel", true
+	case 'ℹ':
+		return "(i)", true
+	case '★', '☆':
+		return "*", true
+	case '♥', '❤':
+		return "<3", true
+	}
+	return "", false
 }
 
 // widthSafeRune maps a rune to its width-stable replacement: itself when it is

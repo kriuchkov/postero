@@ -15,6 +15,8 @@ type Service struct {
 	repository  ports.MessageRepository
 	smtpFactory func(accountID string) (ports.SMTPRepository, error)
 	imapFactory func(accountID string) (ports.IMAPRepository, error)
+	unsubscribe ports.UnsubscribeClient
+	crypto      ports.MessageCrypto
 }
 
 func NewService(repository ports.MessageRepository) *Service {
@@ -33,6 +35,18 @@ func NewServiceWithTransports(
 	imapFactory func(accountID string) (ports.IMAPRepository, error),
 ) *Service {
 	return &Service{repository: repository, smtpFactory: smtpFactory, imapFactory: imapFactory}
+}
+
+// WithCrypto enables decrypting OpenPGP and S/MIME mail.
+func (s *Service) WithCrypto(crypto ports.MessageCrypto) *Service {
+	s.crypto = crypto
+	return s
+}
+
+// WithUnsubscribeClient enables one-click unsubscribing.
+func (s *Service) WithUnsubscribeClient(client ports.UnsubscribeClient) *Service {
+	s.unsubscribe = client
+	return s
 }
 
 func (s *Service) GetMessage(ctx context.Context, id string) (*models.Message, error) {
@@ -89,6 +103,8 @@ func (s *Service) ComposeMessage(ctx context.Context, request *models.CreateMess
 		Date:        time.Now(),
 		Labels:      addUniqueLabels(request.Labels, "draft"),
 		IsDraft:     true,
+		ThreadID:    request.ThreadID,
+		Meta:        request.Meta.Clone(),
 	}
 	msg.Flags.Draft = true
 
@@ -105,6 +121,11 @@ func (s *Service) SendMessage(ctx context.Context, id string) error {
 	}
 	if msg == nil {
 		return coreerrors.MessageNotFound(id)
+	}
+	// Fix the Message-ID before sending, so the stored copy and the one the
+	// recipient holds agree — replies to it then thread back here.
+	if msg.Meta.MessageID == "" {
+		msg.Meta.MessageID = models.GenerateMessageID(msg.From, msg.ID)
 	}
 	if s.smtpFactory != nil {
 		smtpRepo, err := s.smtpFactory(msg.AccountID)
@@ -123,8 +144,10 @@ func (s *Service) SendMessage(ctx context.Context, id string) error {
 	msg.Flags.Draft = false
 	msg.IsRead = true
 	msg.Date = time.Now()
-	msg.Labels = filterLabels(msg.Labels, "draft")
+	msg.Labels = filterLabels(filterLabels(msg.Labels, "draft"), models.OutboxLabel)
 	msg.Labels = addUniqueLabels(msg.Labels, "sent")
+	msg.Meta.SendAt = time.Time{}
+	msg.Meta.SendError = ""
 	return s.repository.Save(ctx, msg)
 }
 
@@ -151,6 +174,7 @@ func (s *Service) ReplyToMessage(ctx context.Context, messageID string, body str
 		Cc:        draft.Cc,
 		Body:      draft.Body,
 		ThreadID:  draft.ThreadID,
+		Meta:      draft.Meta(),
 		Date:      time.Now(),
 		Labels:    []string{"draft"},
 		IsDraft:   true,
@@ -250,6 +274,7 @@ func (s *Service) ReplyAllToMessage(ctx context.Context, originalID string, body
 		Cc:        draft.Cc,
 		Body:      draft.Body,
 		ThreadID:  draft.ThreadID,
+		Meta:      draft.Meta(),
 		Date:      time.Now(),
 		Labels:    []string{"draft"},
 		IsDraft:   true,
@@ -478,6 +503,7 @@ func cloneMessage(msg *models.Message) *models.Message {
 		IsStarred: msg.IsStarred,
 		IsDeleted: msg.IsDeleted,
 		Size:      msg.Size,
+		Meta:      msg.Meta.Clone(),
 	}
 
 	result.Attachments = cloneAttachments(msg.Attachments)
@@ -496,10 +522,12 @@ func cloneAttachments(attachments []*models.Attachment) []*models.Attachment {
 			continue
 		}
 		cloned = append(cloned, &models.Attachment{
-			Filename: att.Filename,
-			Size:     att.Size,
-			MimeType: att.MimeType,
-			Data:     append([]byte{}, att.Data...),
+			Filename:  att.Filename,
+			Size:      att.Size,
+			MimeType:  att.MimeType,
+			Data:      append([]byte{}, att.Data...),
+			ContentID: att.ContentID,
+			Inline:    att.Inline,
 		})
 	}
 	if len(cloned) == 0 {

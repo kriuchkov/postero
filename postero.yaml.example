@@ -16,6 +16,22 @@ accounts:
       # password_cmd: ["pass", "show", "email/personal-smtp"]
     # Shared password_cmd when both protocols use the same secret.
     # password_cmd: ["pass", "show", "email/personal"]
+    # Added under new mail and replies from this account (after "-- ").
+    # signature: |
+    #   Jane Doe
+    #   https://example.com
+    # OpenPGP through your local gpg keyring (brew install gnupg). Keys and
+    # passphrases stay with gpg; Postero never sees them.
+    # pgp:
+    #   key: "user@example.com"   # signing key; defaults to the account email
+    #   sign: true                # sign every outgoing message (PGP/MIME)
+    #   encrypt: true             # encrypt when every recipient has a valid key
+    # S/MIME through gpgsm instead (used when pgp: is not enabled). Import
+    # your certificate and key into gpgsm first.
+    # smime:
+    #   key: "user@example.com"   # signing certificate; defaults to the account email
+    #   sign: true
+    #   encrypt: true             # when every recipient's certificate is valid
 
 data_path: "~/.local/share/postero"
 
@@ -29,6 +45,65 @@ tray:
   # Keep the badge visible ("0") on an empty inbox instead of showing the icon
   # alone.
   show_zero: false
+
+compose:
+  # A sent message waits this long in the Outbox, so "u" can still take it
+  # back. 0 sends immediately.
+  undo_send_seconds: 10
+
+# Rules file newly synced mail (once, when it first arrives). Every non-empty
+# condition must match — a case-insensitive substring; list: true means a
+# mailing-list message — then every action applies. A rule without conditions
+# matches nothing.
+# rules:
+#   - name: shop newsletters
+#     from: "@shop.example"
+#     list: true
+#     label: promo
+#     archive: true
+#     mark_read: true
+#   - name: invoices
+#     subject: "invoice"
+#     star: true
+
+# AI agents: `pstr mcp` serves the mailbox to an agent such as Claude Code
+# (claude mcp add postero -- pstr mcp), and `pstr agent run` triages unread
+# mail with the AI template below. This section bounds both. Mail reaches an
+# agent neutralized and fenced as untrusted data; an agent never sends, and
+# never approves its own requests — review them with P in the TUI or
+# `pstr agent proposals` / `approve` / `reject`. Every call is in the audit log
+# (`pstr agent audit`).
+agent:
+  # What an agent may do, one tier at a time:
+  #   read     - search and read mail (sanitized, redacted)
+  #   draft    - write drafts labelled ai-draft, and edit only those
+  #   organize - archive, label, snooze, mark read, propose unsubscribing
+  #   send     - ask for an ai-draft to be sent (always waits for approval)
+  tiers: [read, draft]
+  # Accounts an agent may see (names as in accounts:); empty means all.
+  # accounts: ["personal"]
+  # Mail with any of these labels is invisible to agents.
+  exclude_labels: ["private"]
+  # Organize actions wait for your approval instead of applying at once.
+  # Unsubscribing and sending always wait; triage always waits.
+  approve_organize: true
+  # Where a send may go: exact addresses or "@domain" suffixes. Empty means
+  # anywhere (still only after you approve it). An unsubscribe that works by
+  # mail is a send too: it needs the send tier and both limits apply.
+  # allowed_recipients: ["me@example.com", "@example.com"]
+  # Send requests per hour; 0 turns send proposals off entirely.
+  max_sends_per_hour: 10
+  # Mask one-time codes, sign-in/reset links, passwords, tokens and card
+  # numbers before an agent reads a message.
+  redact_secrets: true
+  # Longest body (in characters) an agent is handed.
+  max_body_chars: 8000
+  # The AI template `pstr agent run` uses (its provider, temperature and
+  # system_prompt; triage writes its own prompt and always appends its security
+  # rules). Setting it also lets the menu bar icon triage new mail in the
+  # background. Without it, the only template with mode: triage (or the only
+  # provider) is used by `pstr agent run`, and the icon does not triage.
+  # triage_template: "triage"
 
 tui:
   # Number of messages fetched per page in the interactive list.
@@ -97,6 +172,16 @@ ai:
       prompt: |
         Group routine notifications together and keep them short.
         Call out anything with a deadline, an unpaid invoice, or a direct question.
+    # `pstr agent run` (see agent.triage_template). Only provider, temperature
+    # and system_prompt are used: the mail and the answer format are Postero's.
+    triage:
+      mode: "triage"
+      provider: "openclaw"
+      temperature: 0.1
+      system_prompt: |
+        You triage the inbox of a busy engineer. Archive routine notifications,
+        label invoices "bills", and draft a reply only when someone asks a
+        direct question.
     reply-default:
       mode: "reply"
       provider: "gemini"

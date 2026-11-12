@@ -141,6 +141,53 @@ func TestMailIntegration(t *testing.T) {
 		assert.True(t, found, "Sent message should be found via IMAP")
 	})
 
+	// Replies thread on the server side too, and an idling connection wakes
+	// up when they arrive.
+	t.Run("ReplyThreadsAndIdleWakes", func(t *testing.T) {
+		watcher := imap.NewRepository().(*imap.Repository)
+		require.NoError(t, watcher.Connect(ctx, "127.0.0.1", imapPort, "tester@test.local", "secret", "plain", false))
+		defer watcher.Disconnect(ctx)
+		// IDLE, or go-imap's polling fallback when a server lacks it.
+		watchCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+		defer cancel()
+		woke := make(chan error, 1)
+		go func() { woke <- watcher.WaitForMail(watchCtx, "INBOX") }()
+		time.Sleep(time.Second)
+
+		smtpRepo := smtp.NewRepository()
+		require.NoError(t, smtpRepo.Connect(ctx, "127.0.0.1", smtpPort, "tester@test.local", "secret", "plain", false))
+		suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
+		original := &models.Message{
+			ID: "orig-" + suffix, Subject: "Thread root " + suffix, From: "tester@test.local", To: []string{"tester@test.local"},
+			Meta: models.MessageMeta{MessageID: "orig-" + suffix + "@test.local"},
+		}
+		require.NoError(t, smtpRepo.Send(ctx, original))
+		inReplyTo, references := models.ReplyHeaders(original)
+		reply := &models.Message{
+			ID: "reply-" + suffix, Subject: "Re: Thread root " + suffix, From: "tester@test.local", To: []string{"tester@test.local"},
+			Meta: models.MessageMeta{MessageID: "reply-" + suffix + "@test.local", InReplyTo: inReplyTo, References: references},
+		}
+		require.NoError(t, smtpRepo.Send(ctx, reply))
+
+		require.NoError(t, <-woke, "the idling connection must wake up for new mail")
+
+		reader := imap.NewRepository()
+		require.NoError(t, reader.Connect(ctx, "127.0.0.1", imapPort, "tester@test.local", "secret", "plain", false))
+		defer reader.Disconnect(ctx)
+		time.Sleep(time.Second)
+		messages, err := reader.Fetch(ctx, "INBOX", 20)
+		require.NoError(t, err)
+		var fetched *models.Message
+		for _, m := range messages {
+			if m.Subject == reply.Subject {
+				fetched = m
+			}
+		}
+		require.NotNil(t, fetched, "the reply must arrive")
+		assert.Equal(t, "orig-"+suffix+"@test.local", fetched.Meta.InReplyTo)
+		assert.Equal(t, "<orig-"+suffix+"@test.local>", fetched.ThreadID, "the reply is filed under the conversation's root")
+	})
+
 	// Test Positive Scenario: server-side trash move (delete propagation).
 	t.Run("MoveToTrash", func(t *testing.T) {
 		imapRepo := imap.NewRepository()

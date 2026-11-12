@@ -23,6 +23,6 @@ func Run(context.Context, Dependencies) error {
 
 // Install and Uninstall manage the macOS login agent, and share Run's platform
 // requirements.
-func Install(io.Writer) error { return errUnsupported }
+func Install(context.Context, io.Writer) error { return errUnsupported }
 
-func Uninstall(io.Writer) error { return errUnsupported }
+func Uninstall(context.Context, io.Writer) error { return errUnsupported }

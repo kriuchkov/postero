@@ -10,7 +10,11 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/kriuchkov/postero/internal/core/models"
 	"github.com/kriuchkov/postero/internal/core/ports"
@@ -28,6 +32,9 @@ const (
 	// syncTimeout bounds one sync round so an unreachable server cannot wedge
 	// the tray until the process is killed.
 	syncTimeout = 2 * time.Minute
+	// triageTimeout bounds one background triage run: a model call over a
+	// batch of mail, which can be slow but must not run forever.
+	triageTimeout = 5 * time.Minute
 )
 
 // Dependencies carries the ports the tray needs, assembled by the composition
@@ -36,9 +43,16 @@ type Dependencies struct {
 	Service  ports.MessageService
 	Syncer   ports.MailboxSyncer
 	Interval time.Duration
+	// Watcher, when set, syncs as soon as a server announces new mail
+	// instead of waiting for the next interval.
+	Watcher ports.MailWatcher
 	// ShowZero keeps the badge visible ("0") on an empty inbox; by default the
 	// icon stands alone so a clean inbox is visually quiet.
 	ShowZero bool
+	// Triage, when set, runs after a sync that brought new unread mail. It
+	// runs in the background, one run at a time, so a slow model never holds
+	// up the menu.
+	Triage func(ctx context.Context) error
 }
 
 // state is what the menu bar shows: the unread count plus the outcome of the
@@ -56,6 +70,13 @@ type controller struct {
 	// countEvery is the local recount cadence. It lives here rather than in the
 	// platform loop so the timing policy stays with the rest of the logic.
 	countEvery time.Duration
+
+	// Background triage: at most one run at a time; its last error is read
+	// by the menu from the platform loop, hence the mutex.
+	triaging  atomic.Bool
+	triageWG  sync.WaitGroup
+	triageMu  sync.Mutex
+	triageErr error
 }
 
 func newController(deps Dependencies) *controller {
@@ -89,12 +110,81 @@ func (c *controller) sync(ctx context.Context) {
 	syncCtx, cancel := context.WithTimeout(ctx, syncTimeout)
 	defer cancel()
 
+	before := c.st.unread
 	_, err := c.deps.Syncer.SyncAll(syncCtx)
 	c.st.lastErr = err
 	if err == nil {
 		c.st.lastSync = time.Now()
 	}
 	c.refresh(ctx)
+	if err == nil && c.st.lastErr == nil && c.st.unread > before {
+		c.startTriage(ctx)
+	}
+}
+
+// startTriage runs triage in the background unless a run is already going.
+// New mail during a run is picked up by the next sync that brings more.
+func (c *controller) startTriage(ctx context.Context) {
+	if c.deps.Triage == nil || !c.triaging.CompareAndSwap(false, true) {
+		return
+	}
+	c.triageWG.Go(func() {
+		defer c.triaging.Store(false)
+		runCtx, cancel := context.WithTimeout(ctx, triageTimeout)
+		defer cancel()
+		err := c.deps.Triage(runCtx)
+		c.triageMu.Lock()
+		c.triageErr = err
+		c.triageMu.Unlock()
+	})
+}
+
+func (c *controller) lastTriageErr() error {
+	c.triageMu.Lock()
+	defer c.triageMu.Unlock()
+	return c.triageErr
+}
+
+// maintain does the time-driven work nothing else would do while the TUI is
+// closed: it brings snoozed mail back to the inbox and sends what the outbox
+// has due (scheduled mail, retries of failed sends).
+func (c *controller) maintain(ctx context.Context) {
+	if c.deps.Service == nil {
+		return
+	}
+	now := time.Now()
+	if _, err := c.deps.Service.WakeSnoozed(ctx, now); err != nil {
+		c.st.lastErr = err
+		return
+	}
+	report, err := c.deps.Service.FlushOutbox(ctx, now)
+	switch {
+	case err != nil:
+		c.st.lastErr = err
+	case report.Failed > 0:
+		c.st.lastErr = fmt.Errorf("sending failed: %s", report.LastError)
+	}
+}
+
+// watchRetryDelay is the pause after a failed watch before watching again.
+const watchRetryDelay = time.Minute
+
+// watch signals arrived on each new-mail announcement until ctx ends.
+func watch(ctx context.Context, watcher ports.MailWatcher, arrived chan<- struct{}) {
+	for ctx.Err() == nil {
+		if err := watcher.WaitForMail(ctx); err != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(watchRetryDelay):
+			}
+			continue
+		}
+		select {
+		case arrived <- struct{}{}:
+		default: // a sync is already pending
+		}
+	}
 }
 
 // title is the text next to the icon: the unread count, or nothing when the
@@ -123,10 +213,29 @@ func (c *controller) statusLine() string {
 	if c.st.lastErr != nil {
 		return "Sync failed — " + c.st.lastErr.Error()
 	}
-	if c.st.lastSync.IsZero() {
-		return c.tooltip()
+	line := c.tooltip()
+	if !c.st.lastSync.IsZero() {
+		line = fmt.Sprintf("%s · synced %s", line, humanizeSince(time.Since(c.st.lastSync)))
 	}
-	return fmt.Sprintf("%s · synced %s", c.tooltip(), humanizeSince(time.Since(c.st.lastSync)))
+	if err := c.lastTriageErr(); err != nil {
+		line += " · triage failed — " + menuText(err.Error(), triageErrRunes)
+	}
+	return line
+}
+
+// triageErrRunes bounds a triage error in the menu: it can quote what a model
+// or a provider answered, and a menu entry is one short line.
+const triageErrRunes = 120
+
+// menuText keeps text fit for a menu entry: printable, one line, bounded.
+func menuText(text string, limit int) string {
+	text = strings.Join(strings.FieldsFunc(text, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+	}), " ")
+	if runes := []rune(text); len(runes) > limit {
+		return string(runes[:limit-1]) + "…"
+	}
+	return text
 }
 
 // humanizeSince renders how long ago the last sync finished, at the resolution

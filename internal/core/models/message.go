@@ -37,6 +37,12 @@ type Message struct {
 	IsDeleted   bool          `json:"is_deleted,omitempty"`
 	Size        int64         `json:"size,omitempty"`
 	Attachments []*Attachment `json:"attachments,omitempty"`
+	// Meta holds what the headers say beyond the envelope (threading, sender
+	// authentication, unsubscribe, invitations) and local scheduling state.
+	Meta MessageMeta `json:"meta,omitzero"`
+	// Signed carries a signed message's signature from the fetch to its
+	// verification. It is transient: never stored, never serialized.
+	Signed *SignedPart `json:"-"`
 }
 
 // MessageFlags represents IMAP message flags
@@ -55,6 +61,12 @@ type Attachment struct {
 	Size     int64  `json:"size,omitempty"`
 	MimeType string `json:"mime_type,omitempty"`
 	Data     []byte `json:"data,omitempty"`
+	// ContentID is the part's Content-ID (without angle brackets), which an
+	// HTML body references as "cid:<ContentID>".
+	ContentID string `json:"content_id,omitempty"`
+	// Inline marks a part embedded in the body (an image the HTML shows)
+	// rather than a file attached to the message.
+	Inline bool `json:"inline,omitempty"`
 }
 
 // Account represents an email account configuration

@@ -1,6 +1,9 @@
 package cli
 
 import (
+	"fmt"
+	"os"
+
 	"github.com/spf13/cobra"
 
 	"github.com/kriuchkov/postero/internal/adapters/ui/tui"
@@ -41,10 +44,18 @@ func buildTUIDependencies() tui.Dependencies {
 	var (
 		syncer ports.MailboxSyncer
 		seeder ports.MailboxSeeder
+		agent  ports.AgentService
 	)
 	if store != nil {
 		syncer = appcore.NewMailboxSyncer(store, cfg)
 		seeder = appcore.NewMailboxSeeder(store)
+		// The TUI is the human side of the agent boundary: it reviews and
+		// decides proposals. Without a ledger the panel says no agent is set up.
+		if service != nil {
+			if a, err := appcore.NewAgentService(cfg, service, store); err == nil {
+				agent = a
+			}
+		}
 	}
 
 	return tui.Dependencies{
@@ -54,13 +65,32 @@ func buildTUIDependencies() tui.Dependencies {
 		Assistant: assistant,
 		Syncer:    syncer,
 		Seeder:    seeder,
+		Watcher:   appcore.NewMailWatcher(cfg),
+		Agent:     agent,
 	}
 }
 
 // Execute adds all child commands to the root command and sets flags appropriately
 func Execute() {
 	registerCompletions()
-	cobra.CheckErr(rootCmd.Execute())
+	// Cobra reports the error itself only when not silenced; it is printed
+	// here instead, exactly once, after the stores are closed — os.Exit skips
+	// deferred cleanup, so it must come last.
+	rootCmd.SilenceErrors = true
+	// Usage helps with a mistyped command or flag, which cobra reports before
+	// any command runs; a failure inside a command (a message not found, a
+	// server down) is about the mail, not the syntax, so it gets no usage dump.
+	rootCmd.PersistentPreRun = func(cmd *cobra.Command, _ []string) {
+		cmd.SilenceUsage = true
+	}
+	err := rootCmd.Execute()
+	if closeErr := appcore.Close(); closeErr != nil && err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(1)
+	}
 }
 
 func init() {

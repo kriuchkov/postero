@@ -65,6 +65,18 @@ func (m Model) View() string {
 	if m.aiPromptActive {
 		screen = overlayCenter(screen, m.renderAIReplyPopup(), m.width, m.height)
 	}
+	if m.linkPanelActive {
+		screen = overlayCenter(screen, m.renderLinkPanel(), m.width, m.height)
+	}
+	if m.attachmentPanelActive {
+		screen = overlayCenter(screen, m.renderAttachmentPanel(), m.width, m.height)
+	}
+	if m.choice != nil {
+		screen = overlayCenter(screen, m.renderChoice(), m.width, m.height)
+	}
+	if m.agentPanel.active {
+		screen = overlayCenter(screen, m.renderAgentPanel(), m.width, m.height)
+	}
 	return screen
 }
 

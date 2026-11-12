@@ -191,3 +191,22 @@ func TestCountMatchesSearchForTheSameCriteria(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 2, pagedCount, "a page size is not a mailbox size")
 }
+
+func TestSearchTreatsWildcardsLiterally(t *testing.T) {
+	repo, err := NewRepository(":memory:")
+	require.NoError(t, err)
+	ctx := context.Background()
+	require.NoError(t, repo.Save(ctx, &models.Message{ID: "otp", Subject: "Your code", Body: "code is 482913"}))
+	require.NoError(t, repo.Save(ctx, &models.Message{ID: "pct", Subject: "Sale 50% off", Body: "under_score"}))
+
+	for _, probe := range []string{"code is 4_2", "code is %", "code is _", "4%3"} {
+		found, err := repo.Search(ctx, models.SearchCriteria{Query: probe})
+		require.NoError(t, err)
+		assert.Emptyf(t, found, "%q must not work as a wildcard probe", probe)
+	}
+	for _, literal := range []string{"50%", "under_score", "code is 48"} {
+		found, err := repo.Search(ctx, models.SearchCriteria{Query: literal})
+		require.NoError(t, err)
+		assert.Lenf(t, found, 1, "%q is still found as literal text", literal)
+	}
+}

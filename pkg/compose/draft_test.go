@@ -88,3 +88,16 @@ func TestBuildForwardPrefixesSubjectOnce(t *testing.T) {
 	assert.Contains(t, draft.Body, "Forwarded message")
 	assert.Contains(t, draft.Body, "payload")
 }
+
+func TestBuildReplyThreadsTheReply(t *testing.T) {
+	t.Parallel()
+	original := &models.Message{
+		ID: "Gmail-<b@x>", AccountID: "Gmail", ThreadID: "Gmail-<a@x>", From: "a@example.com", Subject: "Plan",
+		Meta: models.MessageMeta{MessageID: "b@x", References: []string{"a@x"}},
+	}
+	draft := BuildReply(original, ReplyOptions{})
+	assert.Equal(t, "b@x", draft.InReplyTo)
+	assert.Equal(t, []string{"a@x", "b@x"}, draft.References)
+	assert.Equal(t, "Gmail-<a@x>", draft.ThreadID)
+	assert.Equal(t, models.MessageMeta{InReplyTo: "b@x", References: []string{"a@x", "b@x"}}, draft.Meta())
+}

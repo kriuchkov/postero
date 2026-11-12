@@ -15,8 +15,10 @@ import (
 	"github.com/kriuchkov/postero/internal/adapters/ai/command"
 	"github.com/kriuchkov/postero/internal/adapters/ai/gemini"
 	"github.com/kriuchkov/postero/internal/adapters/ai/openai"
+	"github.com/kriuchkov/postero/internal/adapters/crypto/gpg"
 	"github.com/kriuchkov/postero/internal/adapters/mail/imap"
 	"github.com/kriuchkov/postero/internal/adapters/mail/smtp"
+	"github.com/kriuchkov/postero/internal/adapters/mail/unsubscribe"
 	filestore "github.com/kriuchkov/postero/internal/adapters/storage/file"
 	"github.com/kriuchkov/postero/internal/adapters/storage/sqlite"
 	"github.com/kriuchkov/postero/internal/config"
@@ -25,6 +27,12 @@ import (
 	"github.com/kriuchkov/postero/internal/core/ports"
 	"github.com/kriuchkov/postero/internal/services/assistant"
 	"github.com/kriuchkov/postero/internal/services/message"
+)
+
+// Storage backends, as storage.backend names them.
+const (
+	backendSQLite = "sqlite"
+	backendFile   = "file"
 )
 
 func LoadConfig() (*config.Config, error) {
@@ -37,11 +45,7 @@ func NewMessageRepository() (ports.MessageRepository, *config.Config, error) {
 		return nil, nil, errors.Wrap(err, "load config")
 	}
 
-	dataPath := cfg.DataPath
-	if dataPath == "" {
-		dataPath = filepath.Join(".", ".postero")
-	}
-
+	dataPath := dataDir(cfg)
 	if err := os.MkdirAll(dataPath, 0o700); err != nil {
 		return nil, nil, errors.Wrap(err, "create data directory")
 	}
@@ -49,12 +53,12 @@ func NewMessageRepository() (ports.MessageRepository, *config.Config, error) {
 	var repo ports.MessageRepository
 	backend := config.StorageBackend(cfg)
 	switch backend {
-	case "sqlite":
+	case backendSQLite:
 		repo, err = sqlite.NewRepository(filepath.Join(dataPath, "postero.db"))
 		if err != nil {
 			return nil, nil, errors.Wrap(err, "create sqlite repository")
 		}
-	case "file":
+	case backendFile:
 		repo, err = filestore.NewRepository(filepath.Join(dataPath, "messages"))
 		if err != nil {
 			return nil, nil, errors.Wrap(err, "create file repository")
@@ -63,7 +67,16 @@ func NewMessageRepository() (ports.MessageRepository, *config.Config, error) {
 		return nil, nil, errors.Errorf("unsupported storage backend %q", backend)
 	}
 
+	trackStore(repo)
 	return repo, cfg, nil
+}
+
+// dataDir is where the local store (and the file-backed agent ledger) lives.
+func dataDir(cfg *config.Config) string {
+	if cfg != nil && cfg.DataPath != "" {
+		return cfg.DataPath
+	}
+	return filepath.Join(".", ".postero")
 }
 
 func NewMessageService() (ports.MessageService, *config.Config, error) {
@@ -79,7 +92,10 @@ func NewMessageServiceWithStore() (ports.MessageService, ports.MessageRepository
 		return nil, nil, nil, err
 	}
 
-	return message.NewServiceWithTransports(repo, smtpFactory(cfg), imapFactory(cfg)), repo, cfg, nil
+	service := message.NewServiceWithTransports(repo, smtpFactory(cfg), imapFactory(cfg)).
+		WithUnsubscribeClient(unsubscribe.NewClient()).
+		WithCrypto(gpg.New())
+	return service, repo, cfg, nil
 }
 
 func NewDraftAssistant() (ports.DraftAssistant, *config.Config, error) {
@@ -105,22 +121,33 @@ func NewDraftAssistantWithConfig(cfg *config.Config) (ports.DraftAssistant, erro
 	httpClient := &http.Client{Timeout: 60 * time.Second}
 	providers := make(map[string]ports.PromptCompletionProvider, len(cfg.AI.Providers))
 	for name, providerCfg := range cfg.AI.Providers {
-		opts := aiProviderOptions(providerCfg)
-		switch strings.ToLower(strings.TrimSpace(providerCfg.Type)) {
-		case "openai":
-			providers[name] = openai.NewProvider(opts, httpClient)
-		case "gemini":
-			providers[name] = gemini.NewProvider(opts, httpClient)
-		case "anthropic", "claude":
-			providers[name] = anthropic.NewProvider(opts, httpClient)
-		case "command", "openclaw":
-			providers[name] = command.NewProvider(opts)
-		default:
-			return nil, errors.Errorf("unsupported ai provider type %q for provider %q", providerCfg.Type, name)
+		provider, err := newAIProvider(name, providerCfg, httpClient)
+		if err != nil {
+			return nil, err
 		}
+		providers[name] = provider
 	}
 
 	return assistant.NewService(aiSettingsFromConfig(cfg.AI), providers), nil
+}
+
+// newAIProvider builds the completion provider for one configured AI provider.
+// Every AI capability (drafting, digests, triage) goes through here, so a new
+// provider type is registered once.
+func newAIProvider(name string, providerCfg config.AIProviderConfig, httpClient *http.Client) (ports.PromptCompletionProvider, error) {
+	opts := aiProviderOptions(providerCfg)
+	switch strings.ToLower(strings.TrimSpace(providerCfg.Type)) {
+	case "openai":
+		return openai.NewProvider(opts, httpClient), nil
+	case "gemini":
+		return gemini.NewProvider(opts, httpClient), nil
+	case "anthropic", "claude":
+		return anthropic.NewProvider(opts, httpClient), nil
+	case "command", "openclaw":
+		return command.NewProvider(opts), nil
+	default:
+		return nil, errors.Errorf("unsupported ai provider type %q for provider %q", providerCfg.Type, name)
+	}
 }
 
 // aiProviderOptions maps the infrastructure provider config into the adapter-owned
@@ -236,6 +263,11 @@ func smtpFactory(cfg *config.Config) func(accountID string) (ports.SMTPRepositor
 		}
 
 		repo := smtp.NewRepository()
+		if policy, protect := protectionPolicy(account); protect {
+			if smtpRepo, isSMTP := repo.(*smtp.Repository); isSMTP {
+				repo = smtpRepo.WithProtection(gpg.New(), policy)
+			}
+		}
 		username, password := account.SMTPCredentials()
 		if password == "" {
 			return nil, coreerrors.PasswordNotConfigured(account.Name)
@@ -253,4 +285,21 @@ func smtpFactory(cfg *config.Config) func(accountID string) (ports.SMTPRepositor
 		}
 		return repo, nil
 	}
+}
+
+// protectionPolicy is how an account protects what it sends: OpenPGP when
+// configured, else S/MIME when configured.
+func protectionPolicy(account config.AccountConfig) (models.ProtectionPolicy, bool) {
+	kind, settings := models.CryptoPGP, account.PGP
+	if !settings.Sign && !settings.Encrypt {
+		kind, settings = models.CryptoSMIME, account.SMIME
+	}
+	if !settings.Sign && !settings.Encrypt {
+		return models.ProtectionPolicy{}, false
+	}
+	key := settings.Key
+	if key == "" {
+		key = account.Email
+	}
+	return models.ProtectionPolicy{Kind: kind, Key: key, Sign: settings.Sign, Encrypt: settings.Encrypt}, true
 }

@@ -8,9 +8,13 @@ import (
 
 	"github.com/kriuchkov/postero/internal/core/models"
 	"github.com/kriuchkov/postero/pkg/htmlmd"
+	"github.com/kriuchkov/postero/pkg/maildoc"
 )
 
-func (m Model) getFilteredBody(msg *models.Message) string {
+// getFilteredDocument parses a message body for the reader. An HTML part is
+// parsed as HTML; a plain part, and anything an external filter produced, as
+// plain text — which is never read as markup.
+func (m Model) getFilteredDocument(msg *models.Message) *maildoc.Document {
 	htmlBody, plainBody := msg.HTML, msg.Body
 	// Some servers deliver HTML in the plain Body field, or the "plain" alternative
 	// is itself HTML. Whenever the plain part looks like HTML, route it through the
@@ -24,21 +28,22 @@ func (m Model) getFilteredBody(msg *models.Message) string {
 
 	// Honour an explicit external filter first (e.g. w3m), if configured.
 	if out, ok := m.applyExternalFilter("text/html", htmlBody); ok {
-		return out
+		return maildoc.FromText(out)
 	}
 	if out, ok := m.applyExternalFilter("text/plain", plainBody); ok {
-		return out
+		return maildoc.FromText(out)
 	}
 
-	// Prefer a plain-text part; otherwise convert HTML into readable Markdown so
-	// the reader never shows raw tags.
-	if strings.TrimSpace(plainBody) != "" {
-		return plainBody
-	}
+	// Prefer the HTML part: it carries the structure (quotes, lists, tables,
+	// link text) the reader can now show safely, while the plain alternative of
+	// a marketing mail is often a wall of raw tracking URLs.
 	if strings.TrimSpace(htmlBody) != "" {
-		return htmlmd.ToMarkdown(htmlBody)
+		return maildoc.FromHTML(htmlBody)
 	}
-	return "No content."
+	if strings.TrimSpace(plainBody) != "" {
+		return maildoc.FromText(plainBody)
+	}
+	return maildoc.FromText("No content.")
 }
 
 // applyExternalFilter runs a configured filter command for the given MIME type

@@ -192,6 +192,7 @@ func (m Model) generateReplyAIDraft(options aiCommandOptions, replyAll bool) tea
 				AccountID: accountID,
 				From:      from,
 				ThreadID:  replyDraft.ThreadID,
+				Meta:      replyDraft.Meta(),
 				Subject:   firstNonEmptyTrimmed(generated.Subject, replyDraft.Subject),
 				To:        replyDraft.To,
 				Cc:        replyDraft.Cc,

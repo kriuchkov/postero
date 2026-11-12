@@ -57,6 +57,49 @@ type Config struct {
 	Filters     map[string]string `mapstructure:"filters"      yaml:"filters,omitempty"`
 	DataPath    string            `mapstructure:"data_path"    yaml:"data_path,omitempty"`
 	CustomFlags []string          `mapstructure:"custom_flags" yaml:"custom_flags,omitempty"`
+	Compose     ComposeConfig     `mapstructure:"compose"      yaml:"compose,omitempty"`
+	Rules       []RuleConfig      `mapstructure:"rules"        yaml:"rules,omitempty"`
+	Agent       AgentConfig       `mapstructure:"agent"        yaml:"agent,omitempty"`
+}
+
+// AgentConfig bounds what an AI agent (over MCP, or a triage run) may do.
+type AgentConfig struct {
+	// Tiers granted: read, draft, organize, send. Default: read, draft.
+	Tiers           []string `mapstructure:"tiers"            yaml:"tiers,omitempty"`
+	Accounts        []string `mapstructure:"accounts"         yaml:"accounts,omitempty"`
+	ExcludeLabels   []string `mapstructure:"exclude_labels"   yaml:"exclude_labels,omitempty"`
+	ApproveOrganize bool     `mapstructure:"approve_organize" yaml:"approve_organize,omitempty"`
+	// AllowedRecipients limits where send proposals may go (addresses or
+	// "@domain").
+	AllowedRecipients []string `mapstructure:"allowed_recipients" yaml:"allowed_recipients,omitempty"`
+	MaxSendsPerHour   int      `mapstructure:"max_sends_per_hour" yaml:"max_sends_per_hour,omitempty"`
+	RedactSecrets     bool     `mapstructure:"redact_secrets"     yaml:"redact_secrets,omitempty"`
+	MaxBodyChars      int      `mapstructure:"max_body_chars"     yaml:"max_body_chars,omitempty"`
+	// TriageTemplate is the AI template `pstr agent run` uses.
+	TriageTemplate string `mapstructure:"triage_template" yaml:"triage_template,omitempty"`
+}
+
+// ComposeConfig tunes sending.
+type ComposeConfig struct {
+	// UndoSendSeconds is how long a sent message waits in the outbox, so it
+	// can still be taken back. 0 sends immediately.
+	UndoSendSeconds int `mapstructure:"undo_send_seconds" yaml:"undo_send_seconds,omitempty"`
+}
+
+// RuleConfig files newly synced mail: every non-empty match field must match
+// (case-insensitive substring), then every action applies.
+type RuleConfig struct {
+	Name     string `mapstructure:"name"      yaml:"name,omitempty"`
+	From     string `mapstructure:"from"      yaml:"from,omitempty"`
+	To       string `mapstructure:"to"        yaml:"to,omitempty"`
+	Subject  string `mapstructure:"subject"   yaml:"subject,omitempty"`
+	Account  string `mapstructure:"account"   yaml:"account,omitempty"`
+	ListOnly bool   `mapstructure:"list"      yaml:"list,omitempty"`
+	Label    string `mapstructure:"label"     yaml:"label,omitempty"`
+	Archive  bool   `mapstructure:"archive"   yaml:"archive,omitempty"`
+	MarkRead bool   `mapstructure:"mark_read" yaml:"mark_read,omitempty"`
+	Spam     bool   `mapstructure:"spam"      yaml:"spam,omitempty"`
+	Star     bool   `mapstructure:"star"      yaml:"star,omitempty"`
 }
 
 type AIConfig struct {
@@ -111,6 +154,13 @@ type AccountConfig struct {
 	Username    string       `mapstructure:"username"     yaml:"username,omitempty"`
 	PasswordCmd []string     `mapstructure:"password_cmd" yaml:"password_cmd,omitempty"`
 	OAuth2      OAuth2Config `mapstructure:"oauth2"       yaml:"oauth2,omitempty"`
+	// Signature is appended to new mail and replies from this account.
+	Signature string `mapstructure:"signature" yaml:"signature,omitempty"`
+	// PGP enables OpenPGP signing/encryption of outgoing mail through gpg.
+	PGP PGPConfig `mapstructure:"pgp" yaml:"pgp,omitempty"`
+	// SMIME enables S/MIME signing/encryption through gpgsm (used when PGP
+	// is not enabled for the account).
+	SMIME PGPConfig `mapstructure:"smime" yaml:"smime,omitempty"`
 
 	// LegacyPassword captures a deprecated inline `password:` only so the loader
 	// can warn and ignore it. It is never used for authentication (yaml:"-" keeps
@@ -123,6 +173,17 @@ type AccountConfig struct {
 	resolvedIMAPPassword string
 	resolvedSMTPPassword string
 	resolvedPassword     string
+}
+
+// PGPConfig configures OpenPGP (or, under smime:, S/MIME) for an account.
+// Keys stay in the local GnuPG keyrings; Postero never handles key material.
+type PGPConfig struct {
+	// Key is the signing key's ID or fingerprint (default: the account email).
+	Key string `mapstructure:"key" yaml:"key,omitempty"`
+	// Sign signs every outgoing message.
+	Sign bool `mapstructure:"sign" yaml:"sign,omitempty"`
+	// Encrypt encrypts outgoing mail when every recipient has a key.
+	Encrypt bool `mapstructure:"encrypt" yaml:"encrypt,omitempty"`
 }
 
 type OAuth2Config struct {
@@ -337,6 +398,13 @@ func setConfigDefaults(v *viper.Viper, configDir string) {
 	v.SetDefault("tui.list_prefetch_ahead", 5)
 	v.SetDefault("tui.loading_tick_ms", 120)
 	v.SetDefault("tray.sync_interval_minutes", 5)
+	v.SetDefault("compose.undo_send_seconds", 10)
+	v.SetDefault("agent.tiers", []string{"read", "draft"})
+	v.SetDefault("agent.exclude_labels", []string{"private"})
+	v.SetDefault("agent.approve_organize", true)
+	v.SetDefault("agent.max_sends_per_hour", 10)
+	v.SetDefault("agent.redact_secrets", true)
+	v.SetDefault("agent.max_body_chars", 8000)
 	v.SetDefault("data_path", filepath.Join(configDir, "data"))
 }
 

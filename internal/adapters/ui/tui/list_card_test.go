@@ -27,7 +27,7 @@ func forceColorProfile(t *testing.T) {
 func cardMessage() *models.Message {
 	return &models.Message{
 		ID:      "card-1",
-		From:    "Nikita Kryuchkov <nk@example.com>",
+		From:    "Alexander Morgan <am@example.com>",
 		Subject: "test subject",
 		Body:    "hello world preview text",
 		Date:    time.Date(2026, 7, 31, 21, 19, 0, 0, time.UTC),
@@ -98,7 +98,7 @@ func TestSelectedCardKeepsSenderAndDateOnOneLine(t *testing.T) {
 		}
 	}
 	require.NotEmpty(t, dateRow, "the date must be rendered")
-	assert.Contains(t, dateRow, "Nikita", "sender and date must share one line (no wrap)")
+	assert.Contains(t, dateRow, "Alexander", "sender and date must share one line (no wrap)")
 	// Exactly sender, subject, preview and bottom-border rows — nothing wrapped
 	// onto extra lines.
 	assert.Equal(t, 4, contentRows, "no row may wrap onto an extra line")
@@ -222,9 +222,12 @@ func TestSanitizeKeepsPredictableSymbols(t *testing.T) {
 	for _, keep := range []string{"\u2192", "\u2500", "\u258c", "\u25cf", "\u2264", "\u2116", "\u20bd"} {
 		assert.Equal(t, keep, sanitizeCellText(keep), "%q renders one predictable cell and must survive", keep)
 	}
-	for _, drop := range []string{"\u2764", "\U0001F3D6", "\ufe0f", "\u200d"} {
+	for _, drop := range []string{"\U0001F3D6", "\ufe0f", "\u200d"} {
 		assert.Empty(t, sanitizeCellText(drop), "%q has an unpredictable width and must be dropped", drop)
 	}
+	// Symbols that carry meaning become text instead of vanishing.
+	assert.Equal(t, "(!) Внимание", sanitizeCellText("\u26a0\ufe0f Внимание"))
+	assert.Equal(t, "<3", sanitizeCellText("\u2764"))
 	// Wide-measured emoji stay: measured width and rendered width agree.
 	assert.Equal(t, "\U0001F381", sanitizeCellText("\U0001F381"))
 }

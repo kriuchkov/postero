@@ -55,16 +55,16 @@ func TestRenderListCardFastOnLargeBody(t *testing.T) {
 	assert.Less(t, elapsed, 500*time.Millisecond, "rendering a large card must stay cheap (no O(n²) truncation)")
 }
 
-// TestGetFilteredBodyConvertsHTMLInPlainField guards the reader showing raw HTML
+// TestGetFilteredDocumentConvertsHTMLInPlainField guards the reader showing raw HTML
 // when a server delivers HTML inside the plain Body field.
-func TestGetFilteredBodyConvertsHTMLInPlainField(t *testing.T) {
+func TestGetFilteredDocumentConvertsHTMLInPlainField(t *testing.T) {
 	m := testModel()
 	msg := &models.Message{
 		ID:   "html-plain",
 		Body: "<h1>Тестовая выписка</h1><p>за март</p>",
 	}
 
-	out := m.getFilteredBody(msg)
+	out := m.getFilteredDocument(msg).Markdown()
 
 	assert.NotContains(t, out, "<h1>", "HTML in the plain field must be converted, not shown raw")
 	assert.Contains(t, out, "Тестовая выписка", "the readable text must survive conversion")
