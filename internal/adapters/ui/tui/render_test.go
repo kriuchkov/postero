@@ -162,7 +162,7 @@ func TestViewRendersFixedFooterHelpBar(t *testing.T) {
 	view := ansi.Strip(m.View())
 	keyLine := lastRow(view)
 
-	assert.True(t, strings.HasPrefix(keyLine, " enter read   space preview   r reply   a archive   d trash   z snooze   tab mailbox   @ account   / search   ? help   q quit"), keyLine)
+	assert.True(t, strings.HasPrefix(keyLine, " enter read   space preview   r reply   a archive   d trash   z snooze   p pin   tab mailbox   @ account   / search   ? help   q quit"), keyLine)
 	assert.NotContains(t, view, "Ready")
 	assert.Len(t, strings.Split(view, "\n"), m.height)
 }
@@ -265,7 +265,7 @@ func TestListFooterHelpShowsOnlyListRelevantHotkeys(t *testing.T) {
 	m.state = stateList
 
 	wide := keyItemNames(browseKeyItems(m, tierWide))
-	assert.Equal(t, []string{"enter read", "space preview", "r reply", "a archive", "d trash", "z snooze", "tab mailbox", "@ account", "/ search", "? help", "q quit"}, wide)
+	assert.Equal(t, []string{"enter read", "space preview", "r reply", "a archive", "d trash", "z snooze", "p pin", "tab mailbox", "@ account", "/ search", "? help", "q quit"}, wide)
 	assert.Equal(t, []string{"enter read", "space preview", "r reply", "a archive", "d trash", "/ search", "? help"}, keyItemNames(browseKeyItems(m, tierMedium)))
 	assert.Equal(t, []string{"enter read", "r reply", "a archive", "? help"}, keyItemNames(browseKeyItems(m, tierNarrow)))
 	assert.NotContains(t, wide, "h/l panes")

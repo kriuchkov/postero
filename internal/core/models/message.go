@@ -26,14 +26,17 @@ type Message struct {
 	// UID and Mailbox locate the message on the IMAP server (UID is only unique
 	// within one mailbox), so local actions can be pushed back to it. UID 0 means
 	// the message has no server copy (drafts, demo mail, pre-UID rows).
-	UID         uint32        `json:"uid,omitempty"`
-	Mailbox     string        `json:"mailbox,omitempty"`
-	Labels      []string      `json:"labels,omitempty"`
-	ThreadID    string        `json:"thread_id,omitempty"`
-	IsRead      bool          `json:"is_read,omitempty"`
-	IsSpam      bool          `json:"is_spam,omitempty"`
-	IsDraft     bool          `json:"is_draft,omitempty"`
-	IsStarred   bool          `json:"is_starred,omitempty"`
+	UID       uint32   `json:"uid,omitempty"`
+	Mailbox   string   `json:"mailbox,omitempty"`
+	Labels    []string `json:"labels,omitempty"`
+	ThreadID  string   `json:"thread_id,omitempty"`
+	IsRead    bool     `json:"is_read,omitempty"`
+	IsSpam    bool     `json:"is_spam,omitempty"`
+	IsDraft   bool     `json:"is_draft,omitempty"`
+	IsStarred bool     `json:"is_starred,omitempty"`
+	// IsPinned keeps the message at the top of the lists it is in. It is
+	// local: IMAP has no such flag, so a sync never sets or clears it.
+	IsPinned    bool          `json:"is_pinned,omitempty"`
 	IsDeleted   bool          `json:"is_deleted,omitempty"`
 	Size        int64         `json:"size,omitempty"`
 	Attachments []*Attachment `json:"attachments,omitempty"`

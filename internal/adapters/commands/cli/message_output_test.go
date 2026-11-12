@@ -18,12 +18,13 @@ func TestRenderMessageSummaryIncludesStableFields(t *testing.T) {
 		Subject:   "Hello",
 		IsRead:    false,
 		IsStarred: true,
+		IsPinned:  true,
 	}
 
 	summary := renderMessageSummary(message)
 
 	assert.Contains(t, summary, "[msg-1]")
-	assert.Contains(t, summary, "unread,starred")
+	assert.Contains(t, summary, "unread,starred,pinned")
 	assert.Contains(t, summary, "sender@example.com")
 	assert.Contains(t, summary, "Hello")
 }

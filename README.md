@@ -258,6 +258,7 @@ flagged too.
 - `f` - Forward
 - `A` - Reply with an AI REPLY block under the text: type a request, `Enter` generates the draft, `A` asks again, `Esc` cancels or hides the block
 - `m` - Mark the message read
+- `p` - Pin the message to the top of the list, or unpin it: pinned mail sits under PINNED above the days in every folder it is in. The pin is kept in the local store only (IMAP has no flag for it), so a sync never clears it
 - `d` - Move to trash (drafts too), or permanently delete in Trash. The message also moves to the server's trash; if the server can't be reached, the next sync moves it
 - `a` - Archive
 - `!` - Mark as spam
@@ -776,6 +777,7 @@ pstr auth delete personal
 - `list` - Print a mailbox snapshot to stdout
 - `read` - Mark a message as read
 - `star` - Toggle the starred state of a message
+- `pin` - Toggle whether a message stays at the top of its mailbox (`list` shows pinned mail first, as the TUI does)
 - `archive` - Move a message out of Inbox into Archive
 - `trash` - Mark a message as trashed without deleting it permanently
 - `delete` - Permanently remove a message from the local store
@@ -811,7 +813,7 @@ pstr auth delete personal
 
 `list` supports mailbox and output filters such as `--mailbox`, `--label`, `--limit`, and `--format`. `search` supports `--account`, `--label`, `--limit`, `--unread`, and `--format` for scripting-friendly usage.
 
-Message action commands such as `read`, `star`, `archive`, `trash`, `spam`, and `delete` accept multiple IDs and can read IDs from stdin with `--stdin-ids` for shell pipelines. `trash` is reversible mailbox state, while `delete` permanently removes messages from the local store.
+Message action commands such as `read`, `star`, `pin`, `archive`, `trash`, `spam`, and `delete` accept multiple IDs and can read IDs from stdin with `--stdin-ids` for shell pipelines. `trash` is reversible mailbox state, while `delete` permanently removes messages from the local store.
 
 Examples:
 

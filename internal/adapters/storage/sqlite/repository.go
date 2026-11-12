@@ -74,6 +74,7 @@ func (r *Repository) initSchema() error {
 		is_spam BOOLEAN,
 		is_draft BOOLEAN,
 		is_starred BOOLEAN,
+		is_pinned BOOLEAN DEFAULT 0,
 		size INTEGER,
 		flags_seen BOOLEAN,
 		flags_answered BOOLEAN,
@@ -97,6 +98,7 @@ func (r *Repository) initSchema() error {
 		"ALTER TABLE messages ADD COLUMN uid INTEGER DEFAULT 0",
 		"ALTER TABLE messages ADD COLUMN mailbox TEXT DEFAULT ''",
 		"ALTER TABLE messages ADD COLUMN meta TEXT DEFAULT ''",
+		"ALTER TABLE messages ADD COLUMN is_pinned BOOLEAN DEFAULT 0",
 	}
 	for _, stmt := range migrations {
 		if _, err := r.db.ExecContext(context.Background(), stmt); err != nil &&
@@ -111,6 +113,7 @@ func (r *Repository) initSchema() error {
 		`CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(date DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_messages_acct_date ON messages(account_id, date DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_messages_pinned_date ON messages(is_pinned DESC, date DESC)`,
 	}
 	for _, stmt := range indexes {
 		if _, err := r.db.ExecContext(context.Background(), stmt); err != nil {
@@ -123,7 +126,7 @@ func (r *Repository) initSchema() error {
 func (r *Repository) GetByID(ctx context.Context, id string) (*models.Message, error) {
 	query := `
 		SELECT id, account_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, body, html, date, labels, thread_id,
-		       is_read, is_spam, is_draft, is_starred, size,
+		       is_read, is_spam, is_draft, is_starred, is_pinned, size,
 		       flags_seen, flags_answered, flags_flagged, flags_draft, flags_deleted, flags_junk, uid, mailbox, meta, attachments
 		FROM messages WHERE id = ?`
 
@@ -142,7 +145,7 @@ func (r *Repository) List(ctx context.Context, limit, offset int) ([]*models.Mes
 	// to load a full message.
 	query := `
 		SELECT id, account_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, body, html, date, labels, thread_id,
-		       is_read, is_spam, is_draft, is_starred, size,
+		       is_read, is_spam, is_draft, is_starred, is_pinned, size,
 		       flags_seen, flags_answered, flags_flagged, flags_draft, flags_deleted, flags_junk, uid, mailbox, meta
 		FROM messages
 		ORDER BY date DESC
@@ -292,7 +295,7 @@ func (r *Repository) Search(ctx context.Context, criteria models.SearchCriteria)
 	// read-only AttachmentSummary.
 	query := `
 		SELECT id, account_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, body, html, date, labels, thread_id,
-		       is_read, is_spam, is_draft, is_starred, size,
+		       is_read, is_spam, is_draft, is_starred, is_pinned, size,
 		       flags_seen, flags_answered, flags_flagged, flags_draft, flags_deleted, flags_junk, uid, mailbox, meta,
 		       ` + attachmentSummaryColumn + `
 		FROM messages
@@ -303,7 +306,11 @@ func (r *Repository) Search(ctx context.Context, criteria models.SearchCriteria)
 	// values are bound via args, so there is no SQL injection surface.
 	query += filter //nolint:gosec // G202: parameterized, constant fragments only
 
-	query += " ORDER BY date DESC"
+	if criteria.PinnedFirst {
+		query += " ORDER BY is_pinned DESC, date DESC"
+	} else {
+		query += " ORDER BY date DESC"
+	}
 
 	if criteria.Limit > 0 {
 		query += " LIMIT ?"
@@ -382,10 +389,10 @@ func saveMessage(ctx context.Context, exec execContext, msg *models.Message) err
 	query := `
 		INSERT INTO messages (
 			id, account_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, body, html, date, labels, thread_id,
-			is_read, is_spam, is_draft, is_starred, size,
+			is_read, is_spam, is_draft, is_starred, is_pinned, size,
 			flags_seen, flags_answered, flags_flagged, flags_draft, flags_deleted, flags_junk, attachments,
 			uid, mailbox, meta
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			subject=excluded.subject,
 			from_addr=excluded.from_addr,
@@ -401,6 +408,7 @@ func saveMessage(ctx context.Context, exec execContext, msg *models.Message) err
 			is_spam=excluded.is_spam,
 			is_draft=excluded.is_draft,
 			is_starred=excluded.is_starred,
+			is_pinned=excluded.is_pinned,
 			size=excluded.size,
 			flags_seen=excluded.flags_seen,
 			flags_answered=excluded.flags_answered,
@@ -450,6 +458,7 @@ func saveMessage(ctx context.Context, exec execContext, msg *models.Message) err
 		msg.IsSpam,
 		msg.IsDraft,
 		msg.IsStarred,
+		msg.IsPinned,
 		msg.Size,
 		msg.Flags.Seen,
 		msg.Flags.Answered,
@@ -560,6 +569,7 @@ func (r *Repository) scanMessageInto(row scanner, extra ...any) (*models.Message
 		&msg.IsSpam,
 		&msg.IsDraft,
 		&msg.IsStarred,
+		&msg.IsPinned,
 		&msg.Size,
 		&msg.Flags.Seen,
 		&msg.Flags.Answered,

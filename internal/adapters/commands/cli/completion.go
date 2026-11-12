@@ -126,7 +126,7 @@ func staticCompletion(values ...string) cobra.CompletionFunc {
 func registerCompletions() {
 	// Commands whose positional arguments are message IDs.
 	for _, cmd := range []*cobra.Command{
-		showCmd, readCmd, starCmd, archiveCmd, spamCmd, trashCmd, deleteCmd,
+		showCmd, readCmd, starCmd, pinCmd, archiveCmd, spamCmd, trashCmd, deleteCmd,
 		replyCmd, replyAICmd, forwardCmd, unsubscribeCmd, snoozeCmd, outboxCancelCmd, threadCmd,
 	} {
 		cmd.ValidArgsFunction = completeMessageIDs

@@ -319,6 +319,23 @@ func (s *Service) ToggleStar(ctx context.Context, id string) (*models.Message, e
 	return cloneMessage(msg), nil
 }
 
+// TogglePin pins a message to the top of its lists, or unpins it. The pin
+// lives in the local store only: IMAP has no flag for it.
+func (s *Service) TogglePin(ctx context.Context, id string) (*models.Message, error) {
+	msg, err := s.repository.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if msg == nil {
+		return nil, coreerrors.MessageNotFound(id)
+	}
+	msg.IsPinned = !msg.IsPinned
+	if err := s.repository.Save(ctx, msg); err != nil {
+		return nil, err
+	}
+	return cloneMessage(msg), nil
+}
+
 // MarkAsRead marks a message as read.
 func (s *Service) MarkAsRead(ctx context.Context, id string) (*models.Message, error) {
 	msg, err := s.repository.GetByID(ctx, id)
@@ -579,6 +596,7 @@ func cloneMessage(msg *models.Message) *models.Message {
 		IsSpam:    msg.IsSpam,
 		IsDraft:   msg.IsDraft,
 		IsStarred: msg.IsStarred,
+		IsPinned:  msg.IsPinned,
 		IsDeleted: msg.IsDeleted,
 		Size:      msg.Size,
 		Meta:      msg.Meta.Clone(),

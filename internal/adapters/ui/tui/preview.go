@@ -347,12 +347,12 @@ func previewClosesOn(m Model, msg tea.KeyMsg) bool {
 // previewPassesThrough lists the keys that act on D's message through the
 // list's handlers: the actions (a d ! z, with D showing the next message),
 // the panels (v, P), save, safe view, decrypt, unsubscribe, invitation, mark
-// read, undo, repeat, yank, the command line, refresh and ctrl+c.
+// read, pin, undo, repeat, yank, the command line, refresh and ctrl+c.
 func (m Model) previewPassesThrough(msg tea.KeyMsg) bool {
 	for _, binding := range []key.Binding{
 		m.keys.Archive, m.keys.Delete, m.keys.Spam, m.keys.Snooze, m.keys.Files,
 		m.keys.Download, m.keys.SafeView, m.keys.Decrypt, m.keys.Unsub, m.keys.Invite,
-		m.keys.MarkRead, m.keys.Undo, m.keys.Agent, m.keys.Refresh, m.keys.Quit,
+		m.keys.MarkRead, m.keys.Pin, m.keys.Undo, m.keys.Agent, m.keys.Refresh, m.keys.Quit,
 	} {
 		if keyMatches(msg, binding) {
 			return true
@@ -458,16 +458,10 @@ func spreadParts(left, right []rowPart, width int) string {
 // day section of the loaded list (today, yesterday, earlier).
 func previewPosition(m Model) string {
 	now := m.clock()
-	section := func(msg *models.Message) daySection {
-		if msg == nil {
-			return sectionEarlier
-		}
-		return messageSection(now, msg.Date)
-	}
-	current := section(m.messages[m.listCursor])
+	current := listSection(now, m.messages[m.listCursor])
 	index, count := 0, 0
 	for i, msg := range m.messages {
-		if section(msg) != current {
+		if listSection(now, msg) != current {
 			continue
 		}
 		count++
@@ -875,7 +869,7 @@ func previewThreadRows(m Model, msg *models.Message, width int) []string {
 
 // previewKeyDropOrder is the order D's key row drops keys in when it does not
 // fit (spec-main §3.3); r reply and a archive stay.
-var previewKeyDropOrder = []string{"v", "L", "z", "R", "f", "d", "A", "I", "j/k"}
+var previewKeyDropOrder = []string{"p", "v", "L", "z", "R", "f", "d", "A", "I", "j/k"}
 
 // previewKeyRow is D's key row: the keys on the left, `enter full screen
 // space close` on the right with a gap of at least 3. When it does not fit,
@@ -892,7 +886,7 @@ func previewKeyRow(m Model, g previewGeometry) string {
 	items := []keyItem{
 		{key: "j/k", action: "neighbour"}, boundKey(m.keys.Reply, "r", "reply"), {key: "R", action: "all"},
 		boundKey(m.keys.Forward, "f", "forward"), {key: "a", action: "archive"}, boundKey(m.keys.Delete, "d", "trash"),
-		{key: "z", action: "snooze"},
+		{key: "z", action: "snooze"}, pinKey(m),
 	}
 	if msg, ok := m.selectedMessagePtr(); ok && invitationAwaitingAnswer(msg.Meta.Calendar) {
 		items = append(items, keyItem{key: "I", action: "answer"})

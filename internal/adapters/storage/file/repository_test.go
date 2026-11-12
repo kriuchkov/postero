@@ -123,3 +123,27 @@ func TestSearchFillsAttachmentSummary(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, stored.AttachmentSummary)
 }
+
+func TestSearchListsPinnedFirstWhenAsked(t *testing.T) {
+	repoAny, err := NewRepository(t.TempDir())
+	require.NoError(t, err)
+	repo := repoAny.(*Repository)
+	ctx := context.Background()
+	day := time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)
+	for i, id := range []string{"new", "mid", "old"} {
+		require.NoError(t, repo.Save(ctx, &models.Message{ID: id, Date: day.AddDate(0, 0, -i), IsPinned: id == "old"}))
+	}
+
+	ids := func(criteria models.SearchCriteria) []string {
+		messages, err := repo.Search(ctx, criteria)
+		require.NoError(t, err)
+		out := make([]string, 0, len(messages))
+		for _, msg := range messages {
+			out = append(out, msg.ID)
+		}
+		return out
+	}
+	assert.Equal(t, []string{"new", "mid", "old"}, ids(models.SearchCriteria{}))
+	assert.Equal(t, []string{"old", "new", "mid"}, ids(models.SearchCriteria{PinnedFirst: true}))
+	assert.Equal(t, []string{"new"}, ids(models.SearchCriteria{PinnedFirst: true, Limit: 1, Offset: 1}))
+}

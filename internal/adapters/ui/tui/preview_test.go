@@ -624,19 +624,21 @@ func TestPreviewKeyRowFitRules(t *testing.T) {
 		return line
 	}
 
-	all := "j/k neighbour   r reply   R all   f forward   a archive   d trash   z snooze   A ai reply   L links   v files"
+	all := "j/k neighbour   r reply   R all   f forward   a archive   d trash   z snooze   p pin   A ai reply   L links   v files"
 	wide := row(m, 180)
 	assert.True(t, strings.HasPrefix(wide, all), wide)
 	assert.True(t, strings.HasSuffix(wide, "enter full screen   space close"), wide)
 
-	// At 140 the long form leaves no 3-cell gap, so the right group shortens.
+	// At 140 the long form leaves no 3-cell gap, so the right group shortens,
+	// and p, the first key to go, gives way.
 	board := row(m, 140)
-	assert.True(t, strings.HasPrefix(board, all), board)
+	assert.True(t, strings.HasPrefix(board, strings.Replace(all, "   p pin", "", 1)), board)
 	assert.True(t, strings.HasSuffix(board, "enter full   space close"), board)
 
-	// Narrower, the keys go in order: v, L, z, R, f, d, A, I, j/k; r and a stay.
+	// Narrower, the keys go in order: p, v, L, z, R, f, d, A, I, j/k; r and a
+	// stay.
 	labels := map[string]string{
-		"v": "v files", "L": "L links", "z": "z snooze", "R": "R all", "f": "f forward",
+		"p": "p pin", "v": "v files", "L": "L links", "z": "z snooze", "R": "R all", "f": "f forward",
 		"d": "d trash", "A": "A ai reply", "j/k": "j/k neighbour",
 	}
 	previous := len(all)

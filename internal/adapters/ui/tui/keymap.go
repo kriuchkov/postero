@@ -20,6 +20,7 @@ type keyMap struct {
 	Refresh    key.Binding
 	Search     key.Binding
 	MarkRead   key.Binding
+	Pin        key.Binding
 	Undo       key.Binding
 	Repeat     key.Binding
 	PageUp     key.Binding
@@ -73,7 +74,7 @@ func (k keyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.NextTab, k.PrevTab, k.Left, k.Right, k.Top, k.Bottom, k.HalfDown, k.HalfUp, k.PageDown, k.PageUp},
 		{k.Enter, k.Preview, k.Scope, k.Search, k.Help},
-		{k.Archive, k.Spam, k.Delete, k.Snooze, k.MarkRead, k.Invite, k.Unsub},
+		{k.Archive, k.Spam, k.Delete, k.Snooze, k.MarkRead, k.Pin, k.Invite, k.Unsub},
 		{k.Compose, k.Reply, k.ReplyAll, k.Forward, k.ReplyAI},
 		{k.Undo, k.Repeat, k.Agent},
 		{k.Thread, k.Files, k.Download, k.Links, k.ToggleURLs, k.SafeView, k.Decrypt},
@@ -94,6 +95,7 @@ func defaultKeyMap() keyMap {
 		Refresh:    key.NewBinding(key.WithKeys("ctrl+r"), key.WithHelp("ctrl+r", "refresh")),
 		Search:     key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "search")),
 		MarkRead:   key.NewBinding(key.WithKeys("m"), key.WithHelp("m", "mark read")),
+		Pin:        key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "pin to the top/unpin")),
 		Undo:       key.NewBinding(key.WithKeys("u"), key.WithHelp("u", "undo")),
 		Repeat:     key.NewBinding(key.WithKeys("."), key.WithHelp(".", "repeat")),
 		PageUp:     key.NewBinding(key.WithKeys("pgup"), key.WithHelp("pgup", "page up")),

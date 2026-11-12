@@ -118,6 +118,8 @@ type MessageService interface {
 	UpdateDraft(ctx context.Context, id string, request *models.UpdateMessageRequest) (*models.Message, error)
 
 	ToggleStar(ctx context.Context, id string) (*models.Message, error)
+	// TogglePin pins a message to the top of its lists, or unpins it.
+	TogglePin(ctx context.Context, id string) (*models.Message, error)
 	MarkAsRead(ctx context.Context, id string) (*models.Message, error)
 	ToggleDelete(ctx context.Context, id string) (*models.Message, error)
 	// PushTrashMove propagates a locally trashed message to the IMAP server.

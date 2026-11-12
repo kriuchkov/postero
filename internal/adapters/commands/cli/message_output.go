@@ -22,7 +22,7 @@ func writeJSON(out io.Writer, value any) error {
 }
 
 func renderMessageSummary(message *models.Message) string {
-	status := make([]string, 0, 5)
+	status := make([]string, 0, 6)
 	if message == nil {
 		return "[] read | from=- | subject=(no subject)"
 	}
@@ -31,6 +31,9 @@ func renderMessageSummary(message *models.Message) string {
 	}
 	if message.IsStarred {
 		status = append(status, "starred")
+	}
+	if message.IsPinned {
+		status = append(status, "pinned")
 	}
 	if message.IsDraft {
 		status = append(status, "draft")
@@ -127,12 +130,15 @@ func renderMessageDetail(message *models.Message) string {
 }
 
 func renderMessageFlags(message *models.Message) string {
-	flags := make([]string, 0, 6)
+	flags := make([]string, 0, 7)
 	if !message.IsRead {
 		flags = append(flags, "unread")
 	}
 	if message.IsStarred {
 		flags = append(flags, "starred")
+	}
+	if message.IsPinned {
+		flags = append(flags, "pinned")
 	}
 	if message.IsDraft {
 		flags = append(flags, "draft")

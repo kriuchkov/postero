@@ -40,9 +40,11 @@ const (
 	sectionToday daySection = iota
 	sectionYesterday
 	sectionEarlier
+	// sectionPinned heads the list: pinned mail, whatever its day.
+	sectionPinned
 )
 
-var sectionNames = [...]string{"TODAY", "YESTERDAY", "EARLIER"}
+var sectionNames = [...]string{"TODAY", "YESTERDAY", "EARLIER", "PINNED"}
 
 // messageSection buckets date by the local calendar day of now: today (or
 // later), yesterday, or anything older.
@@ -58,9 +60,21 @@ func messageSection(now, date time.Time) daySection {
 	return sectionEarlier
 }
 
+// listSection is the section a message is listed under: PINNED for pinned
+// mail, else its day.
+func listSection(now time.Time, msg *models.Message) daySection {
+	switch {
+	case msg == nil:
+		return sectionEarlier
+	case msg.IsPinned:
+		return sectionPinned
+	}
+	return messageSection(now, msg.Date)
+}
+
 // buildListRows lays the loaded messages out as display rows. A section
-// starts wherever the day bucket changes (the list is sorted by date, so each
-// bucket appears once); its header counts the loaded messages under it, with
+// starts wherever the day bucket changes (the list is sorted by date, pinned
+// mail first under PINNED, so each bucket appears once); its header counts the loaded messages under it, with
 // a `+` on the last one while more pages exist (D22).
 func buildListRows(m Model) []listRow {
 	if len(m.messages) == 0 {
@@ -71,10 +85,7 @@ func buildListRows(m Model) []listRow {
 	var headers, counts []int
 	previous := daySection(-1)
 	for index, msg := range m.messages {
-		section := sectionEarlier
-		if msg != nil {
-			section = messageSection(now, msg.Date)
-		}
+		section := listSection(now, msg)
 		if index == 0 || section != previous {
 			if index > 0 {
 				rows = append(rows, listRow{kind: listRowBlank})

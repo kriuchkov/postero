@@ -185,6 +185,16 @@ func (s *messageServiceStub) ToggleStar(_ context.Context, id string) (*models.M
 	return &models.Message{ID: id}, nil
 }
 
+func (s *messageServiceStub) TogglePin(_ context.Context, id string) (*models.Message, error) {
+	for _, msg := range s.inbox {
+		if msg != nil && msg.ID == id {
+			msg.IsPinned = !msg.IsPinned
+			return msg, nil
+		}
+	}
+	return &models.Message{ID: id, IsPinned: true}, nil
+}
+
 func (s *messageServiceStub) MarkAsRead(_ context.Context, id string) (*models.Message, error) {
 	if s.markReadErr != nil {
 		return nil, s.markReadErr
@@ -626,6 +636,9 @@ func (s *messageServiceStub) filterMessages(criteria models.SearchCriteria) []*m
 			continue
 		}
 		filtered = append(filtered, msg)
+	}
+	if criteria.PinnedFirst {
+		models.SortPinnedFirst(filtered)
 	}
 	if criteria.Offset >= len(filtered) {
 		return []*models.Message{}

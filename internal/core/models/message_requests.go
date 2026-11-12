@@ -49,6 +49,9 @@ type SearchCriteria struct {
 	// ThreadID limits the result to one conversation.
 	ThreadID string
 	Labels   []string
-	Limit    int
-	Offset   int
+	// PinnedFirst lists pinned messages ahead of the rest, each group newest
+	// first. It orders the result and filters nothing.
+	PinnedFirst bool
+	Limit       int
+	Offset      int
 }

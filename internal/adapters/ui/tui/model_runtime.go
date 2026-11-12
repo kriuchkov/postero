@@ -407,6 +407,8 @@ func (m Model) fetchMessagesPage(targetCursor int, targetID string, offset, limi
 		}
 		criteria.Limit = limit
 		criteria.Offset = offset
+		// Pinned mail heads every list (the PINNED section).
+		criteria.PinnedFirst = true
 
 		msgs, err := m.service.SearchMessages(context.Background(), criteria)
 		if err != nil {

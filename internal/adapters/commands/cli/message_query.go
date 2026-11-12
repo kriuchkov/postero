@@ -35,6 +35,8 @@ func buildListCriteria(mailbox string, labels []string, accountID string, limit,
 
 	criteria := box.Criteria(accountID)
 	criteria.Labels = append(criteria.Labels, labels...)
+	// The snapshot lists a mailbox as the TUI does: pinned mail first.
+	criteria.PinnedFirst = true
 	criteria.Limit = limit
 	criteria.Offset = offset
 	return criteria, nil

@@ -131,13 +131,22 @@ func readerKeyItems(m Model) []keyItem {
 		{key: "j/k", action: "scroll"}, {key: "t", action: "thread"}, boundKey(m.keys.Reply, "r", "reply"),
 		{key: "R", action: "all"}, boundKey(m.keys.Forward, "f", "forward"), {key: "A", action: "ai reply"},
 		{key: "L", action: "links"}, {key: "v", action: "files"}, {key: "B", action: "safe view"},
-		{key: "D", action: "decrypt"}, {key: "a", action: "archive"}, {key: "z", action: "snooze"},
+		{key: "D", action: "decrypt"}, {key: "a", action: "archive"}, {key: "z", action: "snooze"}, pinKey(m),
 	}
+}
+
+// pinKey is p's key: `p pin`, or `p unpin` on a pinned message.
+func pinKey(m Model) keyItem {
+	item := keyItem{key: "p", action: "pin"}
+	if msg, ok := m.selectedMessagePtr(); ok && msg.IsPinned {
+		item.action = "unpin"
+	}
+	return item
 }
 
 // readerKeyDropOrder is the order R's key line drops keys in when it does
 // not fit (spec-rw §1.8); `esc back` never goes.
-var readerKeyDropOrder = []string{"z", "a", "D", "B", "R", "f", "v", "L", "t", "A", "r", "j/k"}
+var readerKeyDropOrder = []string{"p", "z", "a", "D", "B", "R", "f", "v", "L", "t", "A", "r", "j/k"}
 
 // renderReaderKeyLine is R's key line: the keys on the left, then the status
 // and `esc back` at the right end, 3 cells apart. Keys go in
@@ -250,7 +259,7 @@ func fitKeyItems(items []keyItem, room int) []keyItem {
 
 // keyDropOrder is the order B drops keys in when the line is too narrow
 // (spec-main §2.12); `enter read` and `? help` stay.
-var keyDropOrder = []string{"q", "@", "tab", "z", "d", "/", "space", "a", "r"}
+var keyDropOrder = []string{"q", "p", "@", "tab", "z", "d", "/", "space", "a", "r"}
 
 // dropKeyItems drops the keys named in order, one at a time, until fits
 // holds for what is left (R and W's drop orders).
@@ -319,6 +328,7 @@ func browseKeyItems(m Model, wt tier) []keyItem {
 		return []keyItem{
 			enter, preview, reply, archive, trash,
 			{key: "z", action: "snooze"},
+			pinKey(m),
 			{key: "tab", action: "mailbox"},
 			{key: "@", action: "account"},
 			search, help,

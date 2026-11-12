@@ -78,6 +78,9 @@ func (r *Repository) Search(ctx context.Context, criteria models.SearchCriteria)
 		}
 	}
 
+	if criteria.PinnedFirst {
+		models.SortPinnedFirst(filtered)
+	}
 	return paginateMessages(filtered, criteria.Limit, criteria.Offset), nil
 }
 

@@ -296,7 +296,7 @@ func TestKeyLineDropsItemsByPriority(t *testing.T) {
 	full := keyItemsWidth(items)
 
 	// Each step down drops the next key of the drop order.
-	order := []string{"q", "@", "tab", "z", "d", "/", "space", "a", "r"}
+	order := []string{"q", "p", "@", "tab", "z", "d", "/", "space", "a", "r"}
 	room := full
 	for index, key := range order {
 		before := fitKeyItems(items, room)

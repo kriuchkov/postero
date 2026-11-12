@@ -343,6 +343,9 @@ func (m Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setOK("Message marked as read")
 			m.prepareFreshMessageFetch()
 			return m, m.fetchMessagesForID(selected.ID)
+		case keyMatches(msg, m.keys.Pin):
+			m.clearPendingCount()
+			return m, m.togglePin()
 		case keyMatches(msg, m.keys.Esc) && m.state != stateContent && strings.TrimSpace(m.searchQuery) != "":
 			// esc in B clears the search, then the tag, then the account scope.
 			// In R esc goes back to the list first and keeps the search (D32).
@@ -1476,6 +1479,7 @@ func (m Model) selectedMessage() (models.Message, bool) {
 		IsSpam:      msg.IsSpam,
 		IsDraft:     msg.IsDraft,
 		IsStarred:   msg.IsStarred,
+		IsPinned:    msg.IsPinned,
 		IsDeleted:   msg.IsDeleted,
 		Labels:      append([]string{}, msg.Labels...),
 		Size:        msg.Size,
@@ -1759,6 +1763,33 @@ func (m *Model) markMessageReadAt(ctx context.Context, index int) {
 	}
 	selected.IsRead = true
 	m.messages[index] = selected
+}
+
+// togglePin pins the message under the cursor to the top of its lists, or
+// unpins it. The reload moves it into PINNED or back among the days, and the
+// cursor goes with it, so D and R keep showing the same message.
+func (m *Model) togglePin() tea.Cmd {
+	selected, ok := m.selectedMessagePtr()
+	if !ok || m.service == nil {
+		return nil
+	}
+	updated, err := m.service.TogglePin(context.Background(), selected.ID)
+	if err != nil {
+		m.setError("Pin failed: " + err.Error())
+		return nil
+	}
+	if updated == nil {
+		updated = selected
+		updated.IsPinned = !updated.IsPinned
+	}
+	m.messages[m.listCursor] = updated
+	if updated.IsPinned {
+		m.setOK("Pinned to the top")
+	} else {
+		m.setOK("Unpinned")
+	}
+	m.prepareFreshMessageFetch()
+	return m.fetchMessagesForID(selected.ID)
 }
 
 func trimRecipients(values []string) []string {
@@ -2728,6 +2759,7 @@ func cloneMessage(message *models.Message) *models.Message {
 		IsSpam:    message.IsSpam,
 		IsDraft:   message.IsDraft,
 		IsStarred: message.IsStarred,
+		IsPinned:  message.IsPinned,
 		IsDeleted: message.IsDeleted,
 		Labels:    append([]string{}, message.Labels...),
 		ThreadID:  message.ThreadID,

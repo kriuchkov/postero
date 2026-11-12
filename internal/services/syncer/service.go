@@ -203,6 +203,8 @@ func (s *Service) mergeLocalState(ctx context.Context, msg *models.Message) bool
 	msg.IsSpam = msg.IsSpam || existing.IsSpam
 	msg.IsRead = msg.IsRead || existing.IsRead
 	msg.IsStarred = msg.IsStarred || existing.IsStarred
+	// The server has no pin; the stored one stands.
+	msg.IsPinned = existing.IsPinned
 	msg.Flags.Deleted = msg.IsDeleted
 	msg.Flags.Junk = msg.IsSpam
 	msg.Flags.Seen = msg.IsRead

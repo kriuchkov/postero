@@ -32,6 +32,15 @@ var starCmd = newUpdateMessageCommand(
 	},
 )
 
+var pinCmd = newUpdateMessageCommand(
+	"pin [id...]",
+	"Toggle whether messages stay at the top of their mailbox",
+	"Updated pin state",
+	func(service messageServiceActions, id string) (*models.Message, error) {
+		return service.TogglePin(context.Background(), id)
+	},
+)
+
 var archiveCmd = newUpdateMessageCommand(
 	"archive [id...]",
 	"Archive messages",
@@ -106,6 +115,7 @@ type messageServiceActions interface {
 	GetMessage(ctx context.Context, id string) (*models.Message, error)
 	MarkAsRead(ctx context.Context, id string) (*models.Message, error)
 	ToggleStar(ctx context.Context, id string) (*models.Message, error)
+	TogglePin(ctx context.Context, id string) (*models.Message, error)
 	ToggleDelete(ctx context.Context, id string) (*models.Message, error)
 	PushTrashMove(ctx context.Context, id string) (*models.Message, error)
 	ArchiveMessage(ctx context.Context, id string) (*models.Message, error)
@@ -212,6 +222,7 @@ func init() {
 	addStdinIDsFlag(deleteCmd)
 	rootCmd.AddCommand(readCmd)
 	rootCmd.AddCommand(starCmd)
+	rootCmd.AddCommand(pinCmd)
 	rootCmd.AddCommand(archiveCmd)
 	rootCmd.AddCommand(spamCmd)
 	rootCmd.AddCommand(trashCmd)

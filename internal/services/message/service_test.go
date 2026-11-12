@@ -208,6 +208,32 @@ func TestMarkAsRead(t *testing.T) {
 	assert.True(t, msg.IsRead)
 }
 
+func TestTogglePin(t *testing.T) {
+	repo := mocks.NewMockMessageRepository(t)
+	stored := &models.Message{ID: "msg-1", Subject: "Contract"}
+	repo.On("GetByID", context.Background(), "msg-1").Return(stored, nil)
+	repo.On("Save", context.Background(), mock.Anything).Return(nil)
+
+	svc := NewService(repo)
+	pinned, err := svc.TogglePin(context.Background(), "msg-1")
+	require.NoError(t, err)
+	assert.True(t, pinned.IsPinned)
+	assert.True(t, stored.IsPinned, "the pin is saved")
+
+	unpinned, err := svc.TogglePin(context.Background(), "msg-1")
+	require.NoError(t, err)
+	assert.False(t, unpinned.IsPinned, "a second toggle unpins")
+	assert.False(t, stored.Flags.Flagged, "a pin is not the IMAP flag")
+}
+
+func TestTogglePinReportsAMissingMessage(t *testing.T) {
+	repo := mocks.NewMockMessageRepository(t)
+	repo.On("GetByID", context.Background(), "gone").Return(nil, nil)
+
+	_, err := NewService(repo).TogglePin(context.Background(), "gone")
+	require.Error(t, err)
+}
+
 func TestMarkAsSpam(t *testing.T) {
 	repo := mocks.NewMockMessageRepository(t)
 	messageModel := &models.Message{

@@ -18,6 +18,7 @@ func TestRootCommandRegistersExpectedSubcommands(t *testing.T) {
 		"forward",
 		"list",
 		"mcp",
+		"pin",
 		"read",
 		"reply",
 		"search",

@@ -174,7 +174,7 @@ func TestSyncPreservesLocalMessageState(t *testing.T) {
 	}}
 	store := &statefulStore{existing: map[string]*models.Message{
 		"imap-work-100-1": {ID: "imap-work-100-1", IsDeleted: true, Labels: []string{"inbox"}},
-		"imap-work-100-2": {ID: "imap-work-100-2", IsRead: true, IsStarred: true, Labels: []string{"archive", "проект"}},
+		"imap-work-100-2": {ID: "imap-work-100-2", IsRead: true, IsStarred: true, IsPinned: true, Labels: []string{"archive", "проект"}},
 	}}
 	service := NewService(store, func() ports.IMAPRepository { return imap })
 
@@ -189,11 +189,13 @@ func TestSyncPreservesLocalMessageState(t *testing.T) {
 	archived := synced[1]
 	assert.True(t, archived.IsRead)
 	assert.True(t, archived.IsStarred)
+	assert.True(t, archived.IsPinned, "the server has no pin, so the local one stays")
 	assert.Equal(t, []string{"archive", "проект"}, archived.Labels,
 		"local labels (archive moves, user tags) must survive sync; no inbox re-add")
 
 	fresh := synced[2]
 	assert.False(t, fresh.IsDeleted)
+	assert.False(t, fresh.IsPinned)
 	assert.Equal(t, []string{"inbox"}, fresh.Labels, "an unknown message is adopted into inbox as before")
 }
 
