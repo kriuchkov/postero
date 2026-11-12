@@ -150,3 +150,44 @@ func TestSaveWithNilAttachmentsKeepsStoredBlobs(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, full.Attachments)
 }
+
+// TestCountMatchesSearchForTheSameCriteria is the guarantee the mailbox
+// counters rest on: whatever a listing returns, Count reports the same
+// population — including the unread badge the menu bar shows.
+func TestCountMatchesSearchForTheSameCriteria(t *testing.T) {
+	t.Parallel()
+	repo := newTestRepository(t)
+	ctx := context.Background()
+
+	messages := []*models.Message{
+		{ID: "u1", AccountID: "personal", Subject: "unread one", Labels: []string{"inbox"}},
+		{ID: "u2", AccountID: "personal", Subject: "unread two", Labels: []string{"inbox"}},
+		{ID: "r1", AccountID: "personal", Subject: "read", Labels: []string{"inbox"}, IsRead: true},
+		{ID: "s1", AccountID: "personal", Subject: "spam", Labels: []string{"inbox"}, IsSpam: true},
+		{ID: "t1", AccountID: "personal", Subject: "trashed", Labels: []string{"inbox"}, IsDeleted: true},
+		{ID: "o1", AccountID: "work", Subject: "other account", Labels: []string{"inbox"}},
+	}
+	for _, message := range messages {
+		require.NoError(t, repo.Save(ctx, message))
+	}
+
+	unreadInbox := models.MailboxInbox.UnreadCriteria("personal")
+	count, err := repo.Count(ctx, unreadInbox)
+	require.NoError(t, err)
+	assert.Equal(t, 2, count, "spam, trashed, read and other-account mail are not waiting for you")
+
+	found, err := repo.Search(ctx, unreadInbox)
+	require.NoError(t, err)
+	assert.Len(t, found, count, "Count and Search must agree on the same criteria")
+
+	// Pagination bounds the listing but must not bound the reported total.
+	paged := unreadInbox
+	paged.Limit = 1
+	pagedFound, err := repo.Search(ctx, paged)
+	require.NoError(t, err)
+	assert.Len(t, pagedFound, 1)
+
+	pagedCount, err := repo.Count(ctx, paged)
+	require.NoError(t, err)
+	assert.Equal(t, 2, pagedCount, "a page size is not a mailbox size")
+}

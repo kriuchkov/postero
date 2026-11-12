@@ -52,6 +52,7 @@ type Config struct {
 	AI          AIConfig          `mapstructure:"ai"           yaml:"ai,omitempty"`
 	Theme       ThemeConfig       `mapstructure:"theme"        yaml:"theme,omitempty"`
 	TUI         TUIConfig         `mapstructure:"tui"          yaml:"tui,omitempty"`
+	Tray        TrayConfig        `mapstructure:"tray"         yaml:"tray,omitempty"`
 	Keybindings KeybindingsConfig `mapstructure:"keybindings"  yaml:"keybindings,omitempty"`
 	Filters     map[string]string `mapstructure:"filters"      yaml:"filters,omitempty"`
 	DataPath    string            `mapstructure:"data_path"    yaml:"data_path,omitempty"`
@@ -61,6 +62,7 @@ type Config struct {
 type AIConfig struct {
 	DefaultComposeTemplate string                      `mapstructure:"default_compose_template" yaml:"default_compose_template,omitempty"`
 	DefaultReplyTemplate   string                      `mapstructure:"default_reply_template"   yaml:"default_reply_template,omitempty"`
+	DefaultDigestTemplate  string                      `mapstructure:"default_digest_template"  yaml:"default_digest_template,omitempty"`
 	Providers              map[string]AIProviderConfig `mapstructure:"providers"                yaml:"providers,omitempty"`
 	Templates              map[string]AITemplateConfig `mapstructure:"templates"                yaml:"templates,omitempty"`
 }
@@ -182,6 +184,13 @@ type TUIConfig struct {
 	ListPageSize      int `mapstructure:"list_page_size"      yaml:"list_page_size,omitempty"`
 	ListPrefetchAhead int `mapstructure:"list_prefetch_ahead" yaml:"list_prefetch_ahead,omitempty"`
 	LoadingTickMS     int `mapstructure:"loading_tick_ms"     yaml:"loading_tick_ms,omitempty"`
+}
+
+// TrayConfig tunes the menu bar icon: how often it pulls new mail and whether
+// it shows a count when the inbox is clean.
+type TrayConfig struct {
+	SyncIntervalMinutes int  `mapstructure:"sync_interval_minutes" yaml:"sync_interval_minutes,omitempty"`
+	ShowZero            bool `mapstructure:"show_zero"             yaml:"show_zero,omitempty"`
 }
 
 type KeybindingsConfig struct {
@@ -327,6 +336,7 @@ func setConfigDefaults(v *viper.Viper, configDir string) {
 	v.SetDefault("tui.list_page_size", 30)
 	v.SetDefault("tui.list_prefetch_ahead", 5)
 	v.SetDefault("tui.loading_tick_ms", 120)
+	v.SetDefault("tray.sync_interval_minutes", 5)
 	v.SetDefault("data_path", filepath.Join(configDir, "data"))
 }
 

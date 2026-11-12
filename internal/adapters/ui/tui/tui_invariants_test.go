@@ -26,11 +26,11 @@ func adversarialMessages() []*models.Message {
 	return []*models.Message{
 		{
 			ID: "htmlplain-1", AccountID: "personal", ThreadID: "t1",
-			Subject: "Электронный счёт за июль",
-			From:    "Энергосбыт <billing@example.ru>",
+			Subject: "Тестовая квитанция, март",
+			From:    "Коммуналка <billing@example.ru>",
 			To:      []string{"me@example.com"},
 			// Server delivered HTML inside the plain Body field.
-			Body:   `<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.0 Transitional//EN"><html><head><style>td,p{color:red}</style></head><body><h1>Счёт за июль</h1><p>Сумма 1234 руб</p></body></html>`,
+			Body:   `<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.0 Transitional//EN"><html><head><style>td,p{color:red}</style></head><body><h1>Счёт за март</h1><p>Сумма 1234 руб</p></body></html>`,
 			Labels: []string{"inbox"}, Date: base, IsRead: false,
 		},
 		{

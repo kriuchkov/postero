@@ -9,11 +9,11 @@ import (
 
 func TestToMarkdownKeepsImportantContentDropsChrome(t *testing.T) {
 	t.Parallel()
-	html := `<!doctype html><html><head><title>Yandex ID</title>
+	html := `<!doctype html><html><head><title>Example ID</title>
 <style>body{margin:0}</style><script>alert(1)</script></head>
 <body><h1>Passwords</h1><p>You created an <strong>app</strong> password.</p>
 <p>Copy it: <b>abcd</b></p><img src="logo.png" alt="logo">
-<a href="https://id.yandex.ru">Open</a>
+<a href="https://id.example.com">Open</a>
 <ul><li>One</li><li>Two</li></ul></body></html>`
 
 	out := ToMarkdown(html)
@@ -21,7 +21,7 @@ func TestToMarkdownKeepsImportantContentDropsChrome(t *testing.T) {
 	assert.Contains(t, out, "# Passwords")
 	assert.Contains(t, out, "**app**")
 	assert.Contains(t, out, "Copy it: **abcd**")
-	assert.Contains(t, out, "[Open](https://id.yandex.ru)")
+	assert.Contains(t, out, "[Open](https://id.example.com)")
 	assert.Contains(t, out, "- One")
 	assert.Contains(t, out, "- Two")
 

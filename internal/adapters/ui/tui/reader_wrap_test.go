@@ -20,7 +20,7 @@ func TestSelectedCardIsContiguousInList(t *testing.T) {
 	m := testModel()
 	base := time.Date(2026, 8, 3, 14, 23, 0, 0, time.UTC)
 	m.messages = []*models.Message{
-		{ID: "m1", From: "Энергосбыт <billing@example.com>", Subject: "Электронный счёт за июль", Body: "Счёт", Date: base, IsRead: true},
+		{ID: "m1", From: "Коммуналка <billing@example.com>", Subject: "Тестовая квитанция, март", Body: "Счёт", Date: base, IsRead: true},
 		{ID: "m2", From: "someone@example.com", Subject: "Second", Body: "body", Date: base, IsRead: false},
 	}
 	m.allMessages = append([]*models.Message{}, m.messages...)
@@ -88,19 +88,19 @@ func TestReaderCollapsesLongURL(t *testing.T) {
 // TestReaderMarkdownLinkShowsAnchorText guards that a Markdown link collapses to
 // its anchor text (not the raw URL), still targeting the full URL.
 func TestReaderMarkdownLinkShowsAnchorText(t *testing.T) {
-	url := "https://pay.example.com/printServ?anstype=print&params=" + strings.Repeat("B", 60)
+	url := "https://pay.example.com/receipts/view?format=pdf&data=" + strings.Repeat("B", 60)
 	out := wrapReaderBody("[Оплатить]("+url+")", 60, false)
 
 	visible := ansi.Strip(out)
 	assert.Contains(t, visible, "Оплатить", "the anchor text must be shown")
-	assert.NotContains(t, visible, "printServ", "the raw URL must be hidden from the visible text")
+	assert.NotContains(t, visible, "receipts/view", "the raw URL must be hidden from the visible text")
 	assert.Contains(t, out, ";"+url+"\x07", "the anchor must target the full URL")
 }
 
 // TestReaderKeepsShortURLVisible guards that a short URL is not needlessly
 // collapsed — it stays readable in full.
 func TestReaderKeepsShortURLVisible(t *testing.T) {
-	url := "https://mos.ru/pay"
+	url := "https://a.example/x"
 	out := wrapReaderBody("Open "+url, 60, false)
 	assert.Contains(t, ansi.Strip(out), url, "a short URL should stay visible in full")
 }

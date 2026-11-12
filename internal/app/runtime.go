@@ -136,6 +136,7 @@ func aiSettingsFromConfig(cfg config.AIConfig) models.AISettings {
 	settings := models.AISettings{
 		DefaultComposeTemplate: cfg.DefaultComposeTemplate,
 		DefaultReplyTemplate:   cfg.DefaultReplyTemplate,
+		DefaultDigestTemplate:  cfg.DefaultDigestTemplate,
 		Providers:              make(map[string]models.AIProviderSettings, len(cfg.Providers)),
 		Templates:              make(map[string]models.AITemplate, len(cfg.Templates)),
 	}
@@ -152,6 +153,25 @@ func aiSettingsFromConfig(cfg config.AIConfig) models.AISettings {
 		}
 	}
 	return settings
+}
+
+// NewInboxSummarizer wires the digest capability. It is the same assistant
+// service as the draft assistant — one AI configuration, two capabilities —
+// exposed through its own port so callers ask for exactly what they need.
+func NewInboxSummarizer() (ports.InboxSummarizer, *config.Config, error) {
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		return nil, nil, errors.Wrap(err, "load config")
+	}
+	service, err := NewDraftAssistantWithConfig(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	summarizer, ok := service.(ports.InboxSummarizer)
+	if !ok {
+		return nil, nil, errors.New("the configured assistant cannot summarize mail")
+	}
+	return summarizer, cfg, nil
 }
 
 func DefaultSender(cfg *config.Config) (string, string) {

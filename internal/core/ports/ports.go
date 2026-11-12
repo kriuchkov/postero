@@ -11,6 +11,13 @@ type DraftAssistant interface {
 	GenerateDraft(ctx context.Context, request models.GenerateDraftRequest) (*models.GeneratedDraft, error)
 }
 
+// InboxSummarizer turns unread mail into a digest of what needs a reaction.
+// It is separate from DraftAssistant because summarizing is a read-only
+// capability over untrusted content: nothing it produces is ever executed.
+type InboxSummarizer interface {
+	SummarizeInbox(ctx context.Context, request models.SummarizeInboxRequest) (*models.InboxDigest, error)
+}
+
 // PromptCompletionProvider defines a provider-neutral text completion boundary.
 type PromptCompletionProvider interface {
 	CompletePrompt(ctx context.Context, request models.PromptCompletionRequest) (string, error)

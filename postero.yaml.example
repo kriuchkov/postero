@@ -19,6 +19,17 @@ accounts:
 
 data_path: "~/.local/share/postero"
 
+# Menu bar icon (macOS): shows how much unread mail is waiting and pulls new
+# mail on a timer. Run `pstr tray` to try it, `pstr tray install` to start it
+# at login.
+tray:
+  # How often the icon syncs mail. Every sync is a full IMAP round-trip per
+  # account, so keep it in minutes rather than seconds.
+  sync_interval_minutes: 5
+  # Keep the badge visible ("0") on an empty inbox instead of showing the icon
+  # alone.
+  show_zero: false
+
 tui:
   # Number of messages fetched per page in the interactive list.
   list_page_size: 30
@@ -30,6 +41,8 @@ tui:
 ai:
   default_compose_template: "compose-default"
   default_reply_template: "reply-default"
+  # Template used by `pstr digest` to summarize unread mail.
+  default_digest_template: "digest-default"
   providers:
     openai:
       type: "openai"
@@ -71,6 +84,19 @@ ai:
         Cc: {{ join .Cc ", " }}
         Subject hint: {{ .Subject }}
         Body hint: {{ .Body }}
+    # `pstr digest` summarizes unread mail. Message text is neutralized and
+    # fenced as untrusted data before it reaches the model, and Postero appends
+    # security rules to whatever system prompt you write here — a local agent
+    # provider must never act on something a stranger emailed you.
+    digest-default:
+      mode: "digest"
+      provider: "openclaw"
+      system_prompt: |
+        You triage a mailbox for a busy engineer.
+        Be concrete: say what each message wants and whether it needs an answer.
+      prompt: |
+        Group routine notifications together and keep them short.
+        Call out anything with a deadline, an unpaid invoice, or a direct question.
     reply-default:
       mode: "reply"
       provider: "gemini"

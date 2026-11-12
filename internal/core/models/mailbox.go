@@ -94,6 +94,15 @@ func (m Mailbox) Contains(message *Message) bool {
 	return MatchesCriteria(message, m.Criteria(""))
 }
 
+// UnreadCriteria narrows the mailbox to its unread messages — what a badge or
+// a notification counts.
+func (m Mailbox) UnreadCriteria(accountID string) SearchCriteria {
+	criteria := m.Criteria(accountID)
+	unread := false
+	criteria.IsRead = &unread
+	return criteria
+}
+
 // MatchesCriteria reports whether a message satisfies the criteria. Storage
 // backends that cannot push the filter down to a query evaluate it here, so
 // every backend answers the same question the same way.

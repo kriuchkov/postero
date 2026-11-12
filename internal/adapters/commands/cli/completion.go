@@ -96,7 +96,7 @@ func registerCompletions() {
 
 	// Commands with an --account flag.
 	for _, cmd := range []*cobra.Command{
-		composeCmd, composeAICmd, forwardCmd, listCmd,
+		composeCmd, composeAICmd, digestCmd, forwardCmd, listCmd,
 		replyCmd, replyAICmd, searchCmd, syncCmd,
 	} {
 		_ = cmd.RegisterFlagCompletionFunc("account", completeAccounts)
@@ -106,4 +106,5 @@ func registerCompletions() {
 		"inbox", "all", "archive", "drafts", "sent", "spam", "trash", "flagged",
 	))
 	_ = listCmd.RegisterFlagCompletionFunc("format", staticCompletion("text", "json"))
+	_ = digestCmd.RegisterFlagCompletionFunc("format", staticCompletion("text", "json"))
 }

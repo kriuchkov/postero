@@ -61,11 +61,11 @@ func TestGetFilteredBodyConvertsHTMLInPlainField(t *testing.T) {
 	m := testModel()
 	msg := &models.Message{
 		ID:   "html-plain",
-		Body: "<h1>Электронный счёт</h1><p>за июль</p>",
+		Body: "<h1>Тестовая выписка</h1><p>за март</p>",
 	}
 
 	out := m.getFilteredBody(msg)
 
 	assert.NotContains(t, out, "<h1>", "HTML in the plain field must be converted, not shown raw")
-	assert.Contains(t, out, "Электронный счёт", "the readable text must survive conversion")
+	assert.Contains(t, out, "Тестовая выписка", "the readable text must survive conversion")
 }
