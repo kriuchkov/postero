@@ -62,9 +62,29 @@
   <a href="#license"><strong>License</strong></a>
 </p>
 
-<p align="center">
-  <img src="docs/demo.gif" width="760" alt="Postero demo: the first-run wizard drops into demo mode, then browses a sample inbox, reads a message, jumps between folders, and opens the composer." />
-</p>
+<a href="assets/demo.svg?raw=true#inbox"><img src="assets/demo.svg" width="100%" alt="Postero in the terminal: the first-run wizard drops into demo mode, then a preview, the reader, a reply drafted by an AI agent, search and the help" /></a>
+<p align="center"><sub>Click the demo to explore it: the mailbox tabs and the underlined keys switch screens.</sub></p>
+
+<details>
+<summary><b>read</b>: the inbox, a preview, the next message, full screen</summary>
+<br />
+<a href="assets/demo.svg?raw=true#preview"><img src="assets/demo_read.svg" width="100%" alt="The sample inbox, a message in the preview, the next one and the reader" /></a>
+</details>
+<details>
+<summary><b>AI reply</b>: tell an agent what to say, its draft lands above the quote</summary>
+<br />
+<a href="assets/demo.svg?raw=true#ai-ask"><img src="assets/demo_ai.svg" width="100%" alt="A message, the AI reply request and the draft the agent wrote above the quote" /></a>
+</details>
+<details>
+<summary><b>triage</b>: pin, archive and undo, snooze, the mailboxes</summary>
+<br />
+<a href="assets/demo.svg?raw=true#archived"><img src="assets/demo_triage.svg" width="100%" alt="A message pinned to the top, archived and brought back with undo, the snooze picker and the drafts" /></a>
+</details>
+<details>
+<summary><b>search</b>: search as you type, commands and every key in the help</summary>
+<br />
+<a href="assets/demo.svg?raw=true#search"><img src="assets/demo_search.svg" width="100%" alt="Search as you type, the matches, the command line and the help" /></a>
+</details>
 
 **Postero** (`pstr`) is a modern, open-source email client that lives in your terminal. Read, triage, search, compose, and send mail with vim-style keys — no mouse, no browser, one static binary.
 
@@ -78,9 +98,9 @@ cd postero
 go run ./cmd/pstr        # or: make run
 ```
 
-Postero opens a first-run wizard. Press **`Ctrl+d`** for **demo mode** — a sample inbox you can navigate, read, search, and compose in right away. It is fully in-memory: nothing is written to disk, and you can quit any time with `:q`.
+Postero opens a first-run wizard. Press **`Ctrl+d`** for **demo mode** — a sample inbox you can navigate, read, search, and compose in right away. No account or network is needed: the sample mail goes into the local store and is removed before the first real sync, and you can quit any time with `:q`.
 
-The GIF above is exactly that flow: launch → `Ctrl+d` → browse the inbox, open a message, jump between folders (`gs` / `gi`), and open the composer.
+The demo above is that flow: launch → `Ctrl+d` → preview and read a message, draft a reply with an AI agent, search, and open the help.
 
 When you're ready for real mail, adding an account takes under a minute — see [Quick Start](#quick-start).
 

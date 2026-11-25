@@ -6,6 +6,8 @@ ai:
     agent:
       type: "command"
       command: ["./demo/reply_agent.sh"]
+      # The agent needs no key; a placeholder keeps pstr from looking one up in the OS keychain.
+      api_key_cmd: ["sh", "-c", "echo none"]
   templates:
     reply-default:
       mode: "reply"
