@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kriuchkov/postero/internal/core/models"
+	"github.com/kriuchkov/postero/pkg/maildoc"
 )
 
 func visibleLines(out string) []string {
@@ -73,14 +74,20 @@ func TestReaderSaysWhatWasRemoved(t *testing.T) {
 	out := ansi.Strip(renderHTMLBody(`<div style="display:none">pre</div><img src="https://t/p.gif" width="1">
 <img src="https://cdn/a.png" alt="A"><img src="cid:x"><p>Body</p>`, 200, false))
 	first, _, _ := strings.Cut(out, "\n")
-	assert.Equal(t, "1 remote images not loaded · 1 embedded images (B to view) · 1 tracking pixels removed · 1 hidden blocks removed", first)
+	assert.Equal(t, "1 remote image not loaded · 1 embedded image (B to view) · 1 tracking pixel removed · 1 hidden block removed", first)
+
+	many := ansi.Strip(renderHTMLBody(`<img src="https://cdn/a.png"><img src="https://cdn/b.png"><img src="https://t/p.gif" height="1"><img src="https://t/q.gif" height="1"><p>Body</p>`, 200, false))
+	first, _, _ = strings.Cut(many, "\n")
+	assert.Equal(t, "2 remote images not loaded · 2 tracking pixels removed", first)
 }
 
 // TestReaderLinesAreSelfContained guards balanceLines: a bold span or link that
 // wraps is closed at the end of each line and reopened on the next, so a quote
 // mark prefixed to a line cannot pick up — or cut off — the body's styling.
+// The link sits inside a sentence: a block that is only a link hyperlinks its
+// marker alone (TestReaderBlockLinkHyperlinksTheMarker).
 func TestReaderLinesAreSelfContained(t *testing.T) {
-	out := renderHTMLBody(`<blockquote><b><a href="https://ex.example/`+strings.Repeat("p", 20)+`">`+
+	out := renderHTMLBody(`<blockquote><b>See <a href="https://ex.example/`+strings.Repeat("p", 20)+`">`+
 		strings.Repeat("слово ", 20)+`</a></b></blockquote>`, 30, false)
 
 	quoted := 0
@@ -236,4 +243,85 @@ func TestSafeViewKeyOpensTheBrowser(t *testing.T) {
 	assert.True(t, strings.HasSuffix(opened, ".html"))
 	t.Cleanup(func() { _ = os.Remove(opened) })
 	assert.Equal(t, filepath.Join(cache, "postero", "safe-view"), filepath.Dir(opened))
+}
+
+// hyperlinkedText is the visible text of every OSC 8 span in out, in order.
+func hyperlinkedText(out string) []string {
+	var spans []string
+	for _, part := range strings.Split(out, "\x1b]8;id=")[1:] {
+		_, rest, _ := strings.Cut(part, "\x07")
+		inside, _, _ := strings.Cut(rest, ansi.ResetHyperlink())
+		spans = append(spans, ansi.Strip(inside))
+	}
+	return spans
+}
+
+// TestReaderBlockLinkHyperlinksTheMarker guards how a newsletter reads:
+// terminals underline hyperlinked text, so a block that is only a link
+// hyperlinks its `[n]` alone, while a link inside a sentence and a button
+// stay clickable as a whole.
+func TestReaderBlockLinkHyperlinksTheMarker(t *testing.T) {
+	out := renderHTMLBody(`<p><a href="https://t.example/1">Brand Plus</a></p>
+<p>Read <a href="https://ex.example/terms">the terms</a> first.</p>
+<table><tr><td bgcolor="#fc0"><a href="https://t.example/2">Renew</a></td></tr></table>`, 60, false)
+
+	assert.Contains(t, ansi.Strip(out), "Brand Plus [1]")
+	assert.Equal(t, []string{"[1]", "the terms [2]", " Renew  [3]"}, hyperlinkedText(out)[:3])
+}
+
+// TestReaderNumbersLinksByTarget guards the footnotes: every link to one URL
+// shares a number, and when one of them names another site the listed link
+// carries that text, so the list warns as its marker does.
+func TestReaderNumbersLinksByTarget(t *testing.T) {
+	view := renderReaderDocument(maildoc.FromHTML(`<p>Pay <a href="https://evil.example/x">here</a> or
+<a href="https://evil.example/x">paypal.com</a>, see <a href="https://ex.example/help">help</a>.</p>`), 200, false, readerOpts{})
+
+	visible := ansi.Strip(view.body)
+	assert.Contains(t, visible, "here [1]")
+	assert.Contains(t, visible, "paypal.com [1 !]")
+	assert.Contains(t, visible, "help [2]")
+	require.Len(t, view.notes, 2)
+	assert.True(t, view.notes[0].misleading, "the list warns about the link that names another site")
+	assert.Equal(t, "paypal.com", view.notes[0].label)
+}
+
+// TestLinksFoldAHostManyLinksGoTo guards LINKS for a newsletter: three or more
+// links to one host are one `[1,3–4,6] host` row where the first stood; a
+// misleading link keeps its own warned rows, and U lists every link apart.
+func TestLinksFoldAHostManyLinksGoTo(t *testing.T) {
+	assert.Equal(t, "1–3,5,7–9", numberRanges([]int{1, 2, 3, 5, 7, 8, 9}))
+
+	msg := &models.Message{ID: "promo", Subject: "Offer", HTML: `<p>Hi</p>
+<p><a href="https://click.example/a">One</a></p><p><a href="https://shop.example/">Shop</a></p>
+<p><a href="https://click.example/b">Two</a></p><p><a href="https://click.example/c">Three</a></p>
+<p><a href="https://click.example/d">bank.example</a></p><p><a href="https://click.example/e">Four</a></p>`}
+	m := readerModelWith(t, msg)
+
+	var rows []string
+	for _, group := range readerLinkGroups(m, msg, 60) {
+		rows = append(rows, ansi.Strip(strings.Join(group, "\n")))
+	}
+	require.Len(t, rows, 3)
+	assert.Equal(t, "[1,3–4,6] click.example", rows[0])
+	assert.Equal(t, "[2] shop.example", rows[1])
+	assert.Contains(t, rows[2], "[5] bank.example (!)", "a misleading link is never folded")
+
+	m.expandURLs = true
+	m.syncContentViewport(true)
+	assert.Len(t, readerLinkGroups(m, msg, 60), 6, "with U on every link is listed apart")
+}
+
+// TestReaderDropsNewsletterEchoes guards the HTML reader: the subject repeated
+// as a headline and a link repeating the line above it are gone.
+func TestReaderDropsNewsletterEchoes(t *testing.T) {
+	msg := &models.Message{ID: "promo", Subject: "Special price until December 1", HTML: `
+<p><a href="https://t.example/1"><img src="https://cdn.example/logo.png" alt="Brand Plus"></a></p>
+<p><a href="https://t.example/2">Brand Plus</a></p>
+<h2><a href="https://t.example/3">Special price until December 1</a></h2>
+<p>Thanks for staying with us.</p>`}
+	visible := ansi.Strip(renderReaderDocument(testModel().getFilteredDocument(msg), 80, false, readerOpts{}).body)
+
+	assert.Equal(t, 1, strings.Count(visible, "Brand Plus"))
+	assert.NotContains(t, visible, "Special price")
+	assert.Contains(t, visible, "Thanks for staying with us.")
 }

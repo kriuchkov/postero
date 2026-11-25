@@ -244,7 +244,11 @@ markup, so a literal `[bank.com](https://…)` stays text.
 Links keep their text with a footnote number, and a list under the message
 shows the host each one really opens. A link whose text names a different site
 than its target is marked `[n !]`, and a host spelled with non-Latin letters is
-flagged too.
+flagged too. Newsletters read without the noise of their layout: links to one
+address share a number, many links to one host (a click tracker) are one
+`[1–40] host` row in the list, a line that is a link as a whole makes only its
+`[n]` clickable (terminals underline clickable text), and a repeated logo name
+or a headline that repeats the subject is dropped.
 
 - `L` - List the message's links; `j`/`k` to move, `Enter` to open, `y` to copy the full URL
 - `U` - Show full URLs instead of hosts

@@ -36,9 +36,10 @@ func (m Model) getFilteredDocument(msg *models.Message) *maildoc.Document {
 
 	// Prefer the HTML part: it carries the structure (quotes, lists, tables,
 	// link text) the reader can now show safely, while the plain alternative of
-	// a marketing mail is often a wall of raw tracking URLs.
+	// a marketing mail is often a wall of raw tracking URLs. Its layout echoes
+	// (a logo's alt text over the same name, the subject as a headline) go.
 	if strings.TrimSpace(htmlBody) != "" {
-		return maildoc.FromHTML(htmlBody)
+		return maildoc.FromHTML(htmlBody).WithoutEchoes(msg.Subject)
 	}
 	if strings.TrimSpace(plainBody) != "" {
 		return maildoc.FromText(plainBody)

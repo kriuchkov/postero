@@ -304,3 +304,66 @@ func TestWithoutQuotedTailDropsTheQuoteAndItsAttribution(t *testing.T) {
 	only := FromText("> just a quote")
 	assert.Len(t, only.WithoutQuotedTail().Blocks, 1)
 }
+
+func TestOnlyLinkFindsABlockThatIsOneLink(t *testing.T) {
+	t.Parallel()
+	doc := FromHTML(`<p><a href="https://ex.example/a">Read more</a></p>
+<p>See <a href="https://ex.example/b">the plan</a>.</p>
+<p><a href="https://ex.example/c">one</a> <a href="https://ex.example/d">two</a></p>`)
+	require.Len(t, doc.Blocks, 3)
+
+	link, ok := doc.Blocks[0].OnlyLink()
+	assert.True(t, ok)
+	assert.Equal(t, "Read more", link.Text)
+	_, ok = doc.Blocks[1].OnlyLink()
+	assert.False(t, ok, "a link inside a sentence is not the whole block")
+	_, ok = doc.Blocks[2].OnlyLink()
+	assert.False(t, ok, "two links are not one")
+}
+
+func TestWithoutEchoesDropsRepeatedLinksAndTheSubject(t *testing.T) {
+	t.Parallel()
+	doc := FromHTML(`<p><a href="https://t.example/1"><img src="https://cdn.example/logo.png" alt="Brand Plus"></a></p>
+<p style="margin-top:16px"><a href="https://t.example/2">Brand Plus</a></p>
+<h2><a href="https://t.example/3">Special price until  December 1</a></h2>
+<p>Thanks for staying with us.</p>`)
+	require.Len(t, doc.Blocks, 4)
+
+	tidy := doc.WithoutEchoes("Special price until December 1")
+	require.Len(t, tidy.Blocks, 2)
+	assert.Equal(t, "Brand Plus", plainText(tidy.Blocks[0].Inlines))
+	assert.Equal(t, "Thanks for staying with us.", plainText(tidy.Blocks[1].Inlines))
+	assert.Equal(t, doc.Stats, tidy.Stats)
+	assert.Len(t, doc.Blocks, 4, "the original document is left alone")
+}
+
+func TestWithoutEchoesKeepsWhatTheMessageSays(t *testing.T) {
+	t.Parallel()
+	// Text that is not a link stays, even said twice.
+	twice := FromHTML(`<p>Thank you!</p><p>Thank you!</p>`)
+	assert.Len(t, twice.WithoutEchoes("Hi").Blocks, 2)
+
+	// A link after other content is not a repeat of the block before that.
+	apart := FromHTML(`<p><a href="https://t.example/1">Shop</a></p><ul><li>x</li></ul><p><a href="https://t.example/2">Shop</a></p>`)
+	assert.Len(t, apart.WithoutEchoes("Hi").Blocks, 3)
+
+	// A message that only says its subject keeps it.
+	only := FromHTML(`<p>Lunch at 1?</p>`)
+	assert.Len(t, only.WithoutEchoes("Lunch at 1?").Blocks, 1)
+
+	// The subject far down the message is part of the text.
+	far := FromHTML(`<p>a</p><p>b</p><p>c</p><p>d</p><p>Weekly digest</p>`)
+	assert.Len(t, far.WithoutEchoes("Weekly digest").Blocks, 5)
+}
+
+func TestWithoutEchoesKeepsTheGapOfADroppedBlock(t *testing.T) {
+	t.Parallel()
+	doc := &Document{Blocks: []Block{
+		{Kind: BlockParagraph, Inlines: []Inline{{Kind: InlineText, Text: "Intro"}}},
+		{Kind: BlockParagraph, SpaceBefore: true, Inlines: []Inline{{Kind: InlineText, Text: "News"}}},
+		{Kind: BlockParagraph, Inlines: []Inline{{Kind: InlineText, Text: "Body"}}},
+	}}
+	tidy := doc.WithoutEchoes("News")
+	require.Len(t, tidy.Blocks, 2)
+	assert.True(t, tidy.Blocks[1].SpaceBefore, "the gap above the dropped block stays above the next one")
+}

@@ -769,16 +769,23 @@ func overflowRow(m Model, hidden int, key, action string, width int) string {
 // previewShortURL is D's form of a link's target: no scheme, no `www.`.
 func previewShortURL(raw string) string { return shortURL(raw, true, false) }
 
-// previewLinkRows are `[1] docs.example.com/…` rows; a link whose text names
-// another site, or whose host is not Latin, takes R's two warned rows
+// previewLinkRows are `[1] docs.example.com/…` rows, one `[1–41] host` row
+// for a host many links go to (linkEntries); a link whose text names another
+// site, or whose host is not Latin, takes R's two warned rows
 // (warnedLinkRows).
 func previewLinkRows(m Model, width int) []string {
 	p := m.styles.Palette
 	var rows []string
-	for i, note := range m.previewLinks {
+	entries := linkEntries(m.previewLinks)
+	for i, entry := range entries {
+		note := entry.note
 		if i == previewSectionRows {
-			rows = append(rows, overflowRow(m, len(m.previewLinks)-i, "L", "links", width))
+			rows = append(rows, overflowRow(m, len(entries)-i, "L", "links", width))
 			break
+		}
+		if len(entry.numbers) > 1 {
+			rows = append(rows, foldedLinkRow(m, entry, width))
+			continue
 		}
 		if note.misleading || note.nonLatin {
 			// The same warning, order and colours as R's LINKS.

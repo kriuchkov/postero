@@ -14,7 +14,10 @@
 // in Stats, so a reader can say so instead of filtering silently.
 package maildoc
 
-import "regexp"
+import (
+	"regexp"
+	"strings"
+)
 
 // BlockKind is the type of a block-level element.
 type BlockKind int
@@ -164,4 +167,80 @@ func (d *Document) WithoutQuotedTail() *Document {
 		blocks[len(blocks)-1] = last
 	}
 	return &Document{Blocks: blocks, Stats: d.Stats}
+}
+
+// OnlyLink returns the link a paragraph or heading consists of when it holds
+// nothing else — no other text, image or second link; blank text and line
+// breaks around the link don't count. Newsletters wrap whole blocks in a link.
+func (b Block) OnlyLink() (Inline, bool) {
+	if b.Kind != BlockParagraph && b.Kind != BlockHeading {
+		return Inline{}, false
+	}
+	var link Inline
+	found := false
+	for _, inline := range b.Inlines {
+		switch {
+		case inline.Kind == InlineBreak:
+		case inline.Kind == InlineText && strings.TrimSpace(inline.Text) == "":
+		case inline.Kind == InlineLink && !found:
+			link, found = inline, true
+		default:
+			return Inline{}, false
+		}
+	}
+	return link, found
+}
+
+// echoWindow is how many text blocks at the top of a message may repeat its
+// subject: a newsletter's headline comes under a logo and a row of links.
+const echoWindow = 4
+
+// WithoutEchoes returns the document without the blocks a newsletter repeats
+// for its layout rather than its content: a block that is only a link labelled
+// like the text block above it (a logo's alt text over the same name), and,
+// near the top, a block that only repeats the subject, which the reader shows
+// already. Text that is not a link is never dropped as a repeat, and the
+// subject is dropped once and never when it is all the message says.
+func (d *Document) WithoutEchoes(subject string) *Document {
+	want := echoKey(subject)
+	texts := 0
+	for _, block := range d.Blocks {
+		if isTextBlock(block) && echoKey(plainText(block.Inlines)) != "" {
+			texts++
+		}
+	}
+	blocks := make([]Block, 0, len(d.Blocks))
+	previous := ""  // the text of the block above, "" after any other kind
+	seen := 0       // text blocks looked at, for echoWindow
+	spaced := false // a dropped block's gap, kept for the next block
+	subjectGone := false
+	for _, block := range d.Blocks {
+		if !isTextBlock(block) {
+			block.SpaceBefore = block.SpaceBefore || spaced
+			blocks, previous, spaced = append(blocks, block), "", false
+			continue
+		}
+		key := echoKey(plainText(block.Inlines))
+		seen++
+		_, onlyLink := block.OnlyLink()
+		repeat := key != "" && key == previous && onlyLink
+		echo := key != "" && key == want && !subjectGone && seen <= echoWindow && texts > 1
+		if repeat || echo {
+			spaced = spaced || block.SpaceBefore
+			subjectGone = subjectGone || echo
+			continue
+		}
+		block.SpaceBefore = block.SpaceBefore || spaced
+		blocks, previous, spaced = append(blocks, block), key, false
+	}
+	return &Document{Blocks: blocks, Stats: d.Stats}
+}
+
+func isTextBlock(block Block) bool {
+	return block.Kind == BlockParagraph || block.Kind == BlockHeading
+}
+
+// echoKey is text as WithoutEchoes compares it: case and spacing ignored.
+func echoKey(text string) string {
+	return strings.ToLower(strings.Join(strings.Fields(text), " "))
 }

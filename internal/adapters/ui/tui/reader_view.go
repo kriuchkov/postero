@@ -679,18 +679,102 @@ func warnedLinkRows(m Model, note readerNote, width int) []string {
 	return rows
 }
 
-// readerLinkGroups are the rows of each numbered link at width cells: one
-// row `[1] docs.example.com/…` (the full URL over continuation rows indented
-// 4 with U on), or two rows for a misleading link (`[3] calendar.example.com
-// (!)` and `    → track.example.net: text names another site`, in danger)
-// or a host spelled with non-Latin letters.
+// linkFoldMin is how many links to one host fold into a single LINKS row.
+const linkFoldMin = 3
+
+// linkEntry is one entry of a LINKS section: a numbered link, or — numbers
+// set — every link to one host.
+type linkEntry struct {
+	note    readerNote
+	numbers []int
+	host    string
+}
+
+// linkEntries are the entries LINKS lists for notes. When linkFoldMin or more
+// links go to one host, they fold into one `[1–41] host` entry where the first
+// of them stood: a newsletter routes every link through its click tracker, and
+// forty rows of one host say less than one. A misleading link or a non-Latin
+// host never folds — its warning keeps its own rows — and the full list stays
+// a key away (L).
+func linkEntries(notes []readerNote) []linkEntry {
+	count := map[string]int{}
+	for _, note := range notes {
+		if !note.misleading && !note.nonLatin {
+			count[normalizeHost(urlHost(note.url))]++
+		}
+	}
+	entries := make([]linkEntry, 0, len(notes))
+	folded := map[string]int{} // host → its entry
+	for _, note := range notes {
+		host := normalizeHost(urlHost(note.url))
+		if note.misleading || note.nonLatin || host == "" || count[host] < linkFoldMin {
+			entries = append(entries, linkEntry{note: note})
+			continue
+		}
+		if i, ok := folded[host]; ok {
+			entries[i].numbers = append(entries[i].numbers, note.number)
+			continue
+		}
+		folded[host] = len(entries)
+		entries = append(entries, linkEntry{note: note, numbers: []int{note.number}, host: host})
+	}
+	return entries
+}
+
+// numberRanges writes ascending numbers as ranges: `1–3,5,7–9`.
+func numberRanges(numbers []int) string {
+	var sb strings.Builder
+	for i := 0; i < len(numbers); {
+		j := i
+		for j+1 < len(numbers) && numbers[j+1] == numbers[j]+1 {
+			j++
+		}
+		if sb.Len() > 0 {
+			sb.WriteByte(',')
+		}
+		sb.WriteString(strconv.Itoa(numbers[i]))
+		if j > i {
+			sb.WriteString("–")
+			sb.WriteString(strconv.Itoa(numbers[j]))
+		}
+		i = j + 1
+	}
+	return sb.String()
+}
+
+// foldedLinkRow is a folded entry's row: `[1–41] api.example.com`.
+func foldedLinkRow(m Model, entry linkEntry, width int) string {
+	p := m.styles.Palette
+	return renderParts(fitParts([]rowPart{
+		{text: "[" + numberRanges(entry.numbers) + "]", fg: p.Primary}, {text: " ", fg: p.Text},
+		{text: sanitizeCellText(entry.host), fg: p.SubText},
+	}, width))
+}
+
+// readerLinkGroups are the rows of each LINKS entry (linkEntries) at width
+// cells: one row `[1] docs.example.com/…` (the full URL over continuation
+// rows indented 4 with U on, which lists every link apart), one `[1–41]
+// host` row for a folded host, or two rows for a misleading link (`[3]
+// calendar.example.com (!)` and `    → track.example.net: text names another
+// site`, in danger) or a host spelled with non-Latin letters.
 func readerLinkGroups(m Model, msg *models.Message, width int) [][]string {
 	p := m.styles.Palette
 	notes := m.readerNotesFor(msg.ID)
-	groups := make([][]string, 0, len(notes))
-	for _, note := range notes {
+	var entries []linkEntry
+	if m.expandURLs {
+		for _, note := range notes {
+			entries = append(entries, linkEntry{note: note})
+		}
+	} else {
+		entries = linkEntries(notes)
+	}
+	groups := make([][]string, 0, len(entries))
+	for _, entry := range entries {
+		note := entry.note
 		number := "[" + strconv.Itoa(note.number) + "]"
 		switch {
+		case len(entry.numbers) > 1:
+			groups = append(groups, []string{foldedLinkRow(m, entry, width)})
 		case note.misleading || note.nonLatin:
 			groups = append(groups, warnedLinkRows(m, note, width))
 		case m.expandURLs:

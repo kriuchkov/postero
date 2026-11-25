@@ -93,7 +93,7 @@ type readerOpts struct {
 // whose text names a site other than its target is flagged in both places.
 func renderReaderDocument(doc *maildoc.Document, width int, expand bool, opts readerOpts) readerView {
 	width = max(width, 1)
-	r := &readerRenderer{expand: expand, seen: map[readerLink]int{}, colours: opts.colours, base: opts.colours.text}
+	r := &readerRenderer{expand: expand, seen: map[string]int{}, colours: opts.colours, base: opts.colours.text}
 	var lines []string
 	if notice := statsNotice(doc.Stats); notice != "" {
 		if muted := opts.colours.muted; muted != "" {
@@ -132,7 +132,7 @@ func renderReaderDocumentHead(doc *maildoc.Document, width, maxLines int, skipQu
 	if doc == nil || width < 1 || maxLines < 1 {
 		return nil
 	}
-	r := &readerRenderer{seen: map[readerLink]int{}}
+	r := &readerRenderer{seen: map[string]int{}}
 	budget := width * (maxLines + 1)
 	var words []string
 	size := 0
@@ -184,15 +184,20 @@ func renderReaderDocumentHead(doc *maildoc.Document, width, maxLines int, skipQu
 }
 
 type readerRenderer struct {
-	expand  bool
-	links   []readerLink
-	seen    map[readerLink]int
+	expand bool
+	links  []readerLink
+	// seen maps a numbered link's URL to its entry in links: every link to
+	// the same place shares one number, whatever its text says.
+	seen    map[string]int
 	notes   int // footnote numbers handed out
 	id      int // hyperlink ids handed out
 	colours readerColours
 	// base is the foreground a mark hands back to: the text colour, or the
 	// muted colour inside a quote ("" when no colours are set).
 	base string
+	// markerOnly is set while a block that is nothing but one link is drawn:
+	// only its `[n]` is the hyperlink, not the text (see block).
+	markerOnly bool
 }
 
 // restore is the sequence that hands the foreground back after a mark.
@@ -214,12 +219,25 @@ func (r *readerRenderer) blocks(blocks []maildoc.Block, width int) []string {
 	return lines
 }
 
+// textBlock lays out a paragraph or heading. A block that is nothing but one
+// link — how newsletters wrap their every line — gets its hyperlink on the
+// `[n]` alone: terminals underline hyperlinked text (iTerm2, Ghostty), which
+// would underline the whole message. A link inside a sentence keeps its text
+// clickable, and a button stays a clickable chip.
+func (r *readerRenderer) textBlock(block maildoc.Block, extra maildoc.Style, width int) []string {
+	if link, ok := block.OnlyLink(); ok && !link.Bare && !link.Button {
+		r.markerOnly = true
+		defer func() { r.markerOnly = false }()
+	}
+	return wrapLines(r.inlines(block.Inlines, extra), width)
+}
+
 func (r *readerRenderer) block(block maildoc.Block, width int) []string {
 	switch block.Kind {
 	case maildoc.BlockParagraph:
-		return wrapLines(r.inlines(block.Inlines, 0), width)
+		return r.textBlock(block, 0, width)
 	case maildoc.BlockHeading:
-		return wrapLines(r.inlines(block.Inlines, maildoc.Bold), width)
+		return r.textBlock(block, maildoc.Bold, width)
 	case maildoc.BlockList:
 		var lines []string
 		for i, item := range block.Items {
@@ -303,7 +321,9 @@ func (r *readerRenderer) inlines(inlines []maildoc.Inline, extra maildoc.Style) 
 // link renders a link as an OSC 8 hyperlink to its full URL. A URL written in
 // the text is labelled by itself (compacted to its host when long); any other
 // link keeps its text and gets a footnote number, drawn as a reverse-video
-// chip when the mail styled it as a button.
+// chip when the mail styled it as a button. Links to the same URL share a
+// number; when one of them names another site in its text, the listed link
+// takes that text, so the list warns about it as the marker does.
 func (r *readerRenderer) link(inline maildoc.Inline, style maildoc.Style) string {
 	target := terminalSafeURL(inline.URL)
 	if target == "" {
@@ -319,18 +339,25 @@ func (r *readerRenderer) link(inline maildoc.Inline, style maildoc.Style) string
 	}
 
 	link := readerLink{label: sanitizeWidthText(inline.Text, false), url: target}
-	number, ok := r.seen[link]
-	if !ok {
-		number = r.nextNumber()
-		link.number = number
-		r.seen[readerLink{label: link.label, url: link.url}] = number
+	if index, ok := r.seen[target]; ok {
+		link.number = r.links[index].number
+		if link.misleading() && !r.links[index].misleading() {
+			r.links[index].label = link.label
+		}
+	} else {
+		link.number = r.nextNumber()
+		r.seen[target] = len(r.links)
 		r.links = append(r.links, link)
 	}
 	label := styled(link.label, style)
 	if inline.Button {
 		label = "\x1b[7m " + link.label + " \x1b[27m"
 	}
-	return r.hyperlink(target, label+r.footnoteMarker(number, link.misleading()))
+	marker := r.footnoteMarker(link.number, link.misleading())
+	if r.markerOnly {
+		return label + " " + r.hyperlink(target, strings.TrimPrefix(marker, " "))
+	}
+	return r.hyperlink(target, label+marker)
 }
 
 func (r *readerRenderer) nextNumber() int {
@@ -458,15 +485,18 @@ func isHeaderRow(row []maildoc.Cell) bool {
 // never silent.
 func statsNotice(stats maildoc.Stats) string {
 	var parts []string
-	add := func(count int, text string) {
-		if count > 0 {
-			parts = append(parts, strconv.Itoa(count)+" "+text)
+	add := func(count int, one, many string) {
+		switch {
+		case count == 1:
+			parts = append(parts, "1 "+one)
+		case count > 1:
+			parts = append(parts, strconv.Itoa(count)+" "+many)
 		}
 	}
-	add(stats.RemoteImages, "remote images not loaded")
-	add(stats.EmbeddedImages, "embedded images (B to view)")
-	add(stats.TrackingPixels, "tracking pixels removed")
-	add(stats.HiddenElements, "hidden blocks removed")
+	add(stats.RemoteImages, "remote image not loaded", "remote images not loaded")
+	add(stats.EmbeddedImages, "embedded image (B to view)", "embedded images (B to view)")
+	add(stats.TrackingPixels, "tracking pixel removed", "tracking pixels removed")
+	add(stats.HiddenElements, "hidden block removed", "hidden blocks removed")
 	if stats.Truncated {
 		parts = append(parts, "message too large, shown in part")
 	}
