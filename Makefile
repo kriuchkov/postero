@@ -10,7 +10,7 @@ test:
 	docker run -t --rm -v $$(pwd):/app -w /app \
 	-v $$(go env GOCACHE):/.cache/go-build -e GOCACHE=/.cache/go-build \
 	-v $$(go env GOMODCACHE):/.cache/mod -e GOMODCACHE=/.cache/mod \
-	--entrypoint "" golang:1.25.0-alpine sh -c "go test -v -short -count=1 -p 4 -coverprofile=coverage.out ./... && go tool cover -func=coverage.out && go tool cover -html=coverage.out -o coverage.html"
+	--entrypoint "" golang:1.26.5-alpine sh -c "go test -v -short -count=1 -p 4 -coverprofile=coverage.out ./... && go tool cover -func=coverage.out && go tool cover -html=coverage.out -o coverage.html"
 
 integration-test:
 	go test -v ./tests/integration/...
@@ -33,8 +33,9 @@ build:
 run: build
 	./bin/pstr
 
+# Records the animated SVGs of the README into ./assets (needs tmux and python3).
 demo:
-	./scripts/demo.sh
+	./demo/demo_svg.sh
 
 man: build
 	./bin/pstr man ./docs/man

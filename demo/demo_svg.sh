@@ -1,6 +1,6 @@
 #!/bin/bash
 # Records the animated SVGs of the README: assets/demo.svg at the top and one per part under it
-# (demo_read, demo_ai, demo_triage, demo_search). Runs pstr in demo mode (ctrl+d in the first-run
+# (demo_read, demo_write, demo_ai, demo_triage, demo_search). Runs pstr in demo mode (ctrl+d in the first-run
 # wizard loads a sample inbox) in a detached tmux, captures each screen with its colors and turns
 # the captures into SVGs with demo/ansi_svg.py. demo.svg also holds the screens its links lead to,
 # so it can be explored by clicking when opened on its own.
@@ -44,6 +44,7 @@ win() {
   mkdir -p "$home/.config/postero" "$home/demo"
   cp demo/config.yaml "$home/.config/postero/"
   cp demo/reply_agent.sh "$home/demo/"
+  head -c 188416 /dev/zero > "$home/report.pdf"  # something to attach
   steps="$home.steps"
   : > "$steps"
   wins+=("$(tm new-window -d -P -F '#{window_id}' -t demo: "$(printf '%q ' env -i HOME="$home" PATH=/usr/bin:/bin \
@@ -90,6 +91,25 @@ key j
 shot 3 2.4 "j" "the next one, still in the preview"
 key Enter
 shot 4 2.8 "enter" "read it full screen"
+
+into write
+win
+demo
+key c j i
+typ "anna@example.com"
+key Enter Enter
+typ "Quarterly report"
+key Enter
+typ "Hi Anna, the report is attached."
+shot 1 3.0 "c" "write a message, vim-style: i writes, esc moves"
+key C-x
+shot 2 3.2 "ctrl+x" "it mentions a file but has none, so postero asks first"
+key a
+typ "~/rep"
+key Tab
+shot 3 2.6 "a" "attach one: tab completes the path"
+key Enter C-x
+shot 4 3.2 "ctrl+x" "sent in ten seconds, unless u takes it back"
 
 into ai
 win
@@ -238,6 +258,7 @@ svg() {
 mkdir -p "$out"
 svg demo demo.svg --type "pstr" --title "postero: the first run, demo mode, reading, an AI reply and search in the terminal"
 svg read demo_read.svg --title "postero: the inbox, a preview, the next message and the reader"
+svg write demo_write.svg --title "postero: writing a message, attaching a file and undo send"
 svg ai demo_ai.svg --title "postero: a reply drafted by an AI agent from a short request"
 svg triage demo_triage.svg --title "postero: pin, archive, undo, snooze and the mailboxes"
 svg search demo_search.svg --title "postero: search, commands and the help"

@@ -1,5 +1,5 @@
 # Demo AI config: a local command agent (stands in for OpenClaw / Claude Code).
-# The AI REPLY block (press A) drives this — no API key, content stays local.
+# The AI REPLY block (press A) drives this — no API key, nothing leaves the machine.
 ai:
   default_reply_template: "reply-default"
   providers:

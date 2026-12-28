@@ -52,7 +52,7 @@
 <text class="t0" x="16.8" y="63.6" textLength="151.2">Welcome to Postero</text>
 <text class="t1" x="16.8" y="80.6" textLength="33.6">from</text>
 <text class="t2" x="67.2" y="80.6" textLength="134.4">team@postero.dev</text>
-<text class="t1" x="982.8" y="80.6" textLength="176.4">Wed 18 Nov 2026 10:57</text>
+<text class="t1" x="982.8" y="80.6" textLength="176.4">Mon 28 Dec 2026 06:22</text>
 <text class="t1" x="16.8" y="97.6" textLength="16.8">to</text>
 <text class="t1" x="67.2" y="97.6" textLength="260.4">user@example.com · not signed ·</text>
 <text class="t3" x="336" y="97.6" textLength="84">#important</text>
@@ -66,20 +66,20 @@
 <text class="t2" x="411.6" y="165.6" textLength="226.8">keys. No mouse, no browser.</text>
 <text class="t1" x="8.4" y="437.6" textLength="25.2">j/k</text>
 <text class="t2" x="42" y="437.6" textLength="50.4">scroll</text>
-<text class="t1" x="117.6" y="437.6">t</text>
-<text class="t2" x="134.4" y="437.6" textLength="50.4">thread</text>
-<text class="t1" x="210" y="437.6">r</text>
-<text class="t2" x="226.8" y="437.6" textLength="42">reply</text>
-<text class="t1" x="294" y="437.6">R</text>
-<text class="t2" x="310.8" y="437.6" textLength="25.2">all</text>
-<text class="t1" x="361.2" y="437.6">f</text>
-<text class="t2" x="378" y="437.6" textLength="58.8">forward</text>
-<text class="t1" x="462" y="437.6">A</text>
-<text class="t2" x="478.8" y="437.6" textLength="67.2">ai reply</text>
-<text class="t1" x="571.2" y="437.6">L</text>
-<text class="t2" x="588" y="437.6" textLength="42">links</text>
-<text class="t1" x="655.2" y="437.6">v</text>
-<text class="t2" x="672" y="437.6" textLength="42">files</text>
+<text class="t1" x="117.6" y="437.6" textLength="25.2">J/K</text>
+<text class="t2" x="151.2" y="437.6" textLength="33.6">next</text>
+<text class="t1" x="210" y="437.6">t</text>
+<text class="t2" x="226.8" y="437.6" textLength="50.4">thread</text>
+<text class="t1" x="302.4" y="437.6">r</text>
+<text class="t2" x="319.2" y="437.6" textLength="42">reply</text>
+<text class="t1" x="386.4" y="437.6">f</text>
+<text class="t2" x="403.2" y="437.6" textLength="58.8">forward</text>
+<text class="t1" x="487.2" y="437.6">A</text>
+<text class="t2" x="504" y="437.6" textLength="67.2">ai reply</text>
+<text class="t1" x="596.4" y="437.6">L</text>
+<text class="t2" x="613.2" y="437.6" textLength="42">links</text>
+<text class="t1" x="680.4" y="437.6">v</text>
+<text class="t2" x="697.2" y="437.6" textLength="42">files</text>
 <text class="t2" x="772.8" y="437.6" textLength="302.4">Demo mode — 6 sample messages loaded</text>
 <text class="t1" x="1100.4" y="437.6" textLength="25.2">esc</text>
 <text class="t2" x="1134" y="437.6" textLength="33.6">back</text>
@@ -112,7 +112,8 @@
 <text class="t2" x="100.8" y="97.6" textLength="184.8">Re: Welcome to Postero</text>
 <text class="t1" x="25.2" y="114.6" textLength="42">files</text>
 <text class="t1" x="100.8" y="114.6">—</text>
-<text class="t1" x="25.2" y="199.6" textLength="495.6">On Wed, 18 Nov 2026 10:57:14 +0000, team@postero.dev wrote:</text>
+<text class="t1" x="134.4" y="114.6" textLength="159.6">:attach adds a file</text>
+<text class="t1" x="25.2" y="199.6" textLength="495.6">On Mon, 28 Dec 2026 06:22:12 +0000, team@postero.dev wrote:</text>
 <text class="t1" x="25.2" y="216.6" textLength="672">&gt; Welcome to **Postero** — a **terminal-first** email client in a single binary.</text>
 <text class="t1" x="25.2" y="233.6">&gt;</text>
 <text class="t1" x="25.2" y="250.6" textLength="806.4">&gt; Read, triage, search, and reply with **vim-style** keys — press r to reply, c to compose, / to</text>
@@ -156,9 +157,10 @@
 <text class="t2" x="100.8" y="97.6" textLength="184.8">Re: Welcome to Postero</text>
 <text class="t1" x="25.2" y="114.6" textLength="42">files</text>
 <text class="t1" x="100.8" y="114.6">—</text>
+<text class="t1" x="134.4" y="114.6" textLength="159.6">:attach adds a file</text>
 <text class="t2" x="25.2" y="165.6" textLength="814.8">Thanks for the warm welcome! Excited to try the vim-style keys — I'll set up my account today and</text>
 <text class="t2" x="25.2" y="182.6" textLength="235.2">reach out if I hit anything.</text>
-<text class="t1" x="25.2" y="216.6" textLength="495.6">On Wed, 18 Nov 2026 10:57:14 +0000, team@postero.dev wrote:</text>
+<text class="t1" x="25.2" y="216.6" textLength="495.6">On Mon, 28 Dec 2026 06:22:12 +0000, team@postero.dev wrote:</text>
 <text class="t1" x="25.2" y="233.6" textLength="672">&gt; Welcome to **Postero** — a **terminal-first** email client in a single binary.</text>
 <text class="t1" x="25.2" y="250.6">&gt;</text>
 <text class="t1" x="25.2" y="267.6" textLength="806.4">&gt; Read, triage, search, and reply with **vim-style** keys — press r to reply, c to compose, / to</text>
