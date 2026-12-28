@@ -2,8 +2,12 @@ package message
 
 import (
 	"context"
+	"slices"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/go-faster/errors"
 
 	coreerrors "github.com/kriuchkov/postero/internal/core/errors"
 	"github.com/kriuchkov/postero/internal/core/models"
@@ -15,6 +19,21 @@ type Service struct {
 	repository  ports.MessageRepository
 	smtpFactory func(accountID string) (ports.SMTPRepository, error)
 	imapFactory func(accountID string) (ports.IMAPRepository, error)
+	unsubscribe ports.UnsubscribeClient
+	crypto      ports.MessageCrypto
+
+	// trashLocks serialises one account's server trash moves (account ID →
+	// *sync.Mutex): a burst of deletes opens one connection after another,
+	// not all at once, which a server may refuse.
+	trashLocks sync.Map
+	// connectRetry are the waits before each new attempt to reach a server
+	// that could not be reached; nil means defaultConnectRetry.
+	connectRetry []time.Duration
+}
+
+// defaultConnectRetry: two more attempts, 1s and 3s after the failed one.
+func defaultConnectRetry() []time.Duration {
+	return []time.Duration{time.Second, 3 * time.Second}
 }
 
 func NewService(repository ports.MessageRepository) *Service {
@@ -33,6 +52,18 @@ func NewServiceWithTransports(
 	imapFactory func(accountID string) (ports.IMAPRepository, error),
 ) *Service {
 	return &Service{repository: repository, smtpFactory: smtpFactory, imapFactory: imapFactory}
+}
+
+// WithCrypto enables decrypting OpenPGP and S/MIME mail.
+func (s *Service) WithCrypto(crypto ports.MessageCrypto) *Service {
+	s.crypto = crypto
+	return s
+}
+
+// WithUnsubscribeClient enables one-click unsubscribing.
+func (s *Service) WithUnsubscribeClient(client ports.UnsubscribeClient) *Service {
+	s.unsubscribe = client
+	return s
 }
 
 func (s *Service) GetMessage(ctx context.Context, id string) (*models.Message, error) {
@@ -89,6 +120,8 @@ func (s *Service) ComposeMessage(ctx context.Context, request *models.CreateMess
 		Date:        time.Now(),
 		Labels:      addUniqueLabels(request.Labels, "draft"),
 		IsDraft:     true,
+		ThreadID:    request.ThreadID,
+		Meta:        request.Meta.Clone(),
 	}
 	msg.Flags.Draft = true
 
@@ -105,6 +138,14 @@ func (s *Service) SendMessage(ctx context.Context, id string) error {
 	}
 	if msg == nil {
 		return coreerrors.MessageNotFound(id)
+	}
+	if err := checkSendable(msg); err != nil {
+		return err
+	}
+	// Fix the Message-ID before sending, so the stored copy and the one the
+	// recipient holds agree — replies to it then thread back here.
+	if msg.Meta.MessageID == "" {
+		msg.Meta.MessageID = models.GenerateMessageID(msg.From, msg.ID)
 	}
 	if s.smtpFactory != nil {
 		smtpRepo, err := s.smtpFactory(msg.AccountID)
@@ -123,8 +164,10 @@ func (s *Service) SendMessage(ctx context.Context, id string) error {
 	msg.Flags.Draft = false
 	msg.IsRead = true
 	msg.Date = time.Now()
-	msg.Labels = filterLabels(msg.Labels, "draft")
+	msg.Labels = filterLabels(filterLabels(msg.Labels, "draft"), models.OutboxLabel)
 	msg.Labels = addUniqueLabels(msg.Labels, "sent")
+	msg.Meta.SendAt = time.Time{}
+	msg.Meta.SendError = ""
 	return s.repository.Save(ctx, msg)
 }
 
@@ -151,6 +194,7 @@ func (s *Service) ReplyToMessage(ctx context.Context, messageID string, body str
 		Cc:        draft.Cc,
 		Body:      draft.Body,
 		ThreadID:  draft.ThreadID,
+		Meta:      draft.Meta(),
 		Date:      time.Now(),
 		Labels:    []string{"draft"},
 		IsDraft:   true,
@@ -175,15 +219,16 @@ func (s *Service) ForwardMessage(ctx context.Context, messageID string, to []str
 
 	draft := compose.BuildForward(original, to, "")
 	forward := &models.Message{
-		AccountID: original.AccountID,
-		Subject:   draft.Subject,
-		To:        draft.To,
-		Body:      draft.Body,
-		HTML:      original.HTML,
-		ThreadID:  draft.ThreadID,
-		Date:      time.Now(),
-		Labels:    []string{"draft"},
-		IsDraft:   true,
+		AccountID:   original.AccountID,
+		Subject:     draft.Subject,
+		To:          draft.To,
+		Body:        draft.Body,
+		HTML:        original.HTML,
+		ThreadID:    draft.ThreadID,
+		Date:        time.Now(),
+		Labels:      []string{"draft"},
+		IsDraft:     true,
+		Attachments: compose.ForwardFiles(original),
 	}
 	forward.Flags.Draft = true
 
@@ -224,6 +269,10 @@ func (s *Service) UpdateDraft(ctx context.Context, id string, request *models.Up
 	if request.Bcc != nil {
 		msg.Bcc = *request.Bcc
 	}
+	if request.Attachments != nil {
+		// An empty, non-nil list is what tells the store to drop the files.
+		msg.Attachments = append([]*models.Attachment{}, cloneAttachments(*request.Attachments)...)
+	}
 	msg.Date = time.Now()
 
 	if err := s.repository.Save(ctx, msg); err != nil {
@@ -250,6 +299,7 @@ func (s *Service) ReplyAllToMessage(ctx context.Context, originalID string, body
 		Cc:        draft.Cc,
 		Body:      draft.Body,
 		ThreadID:  draft.ThreadID,
+		Meta:      draft.Meta(),
 		Date:      time.Now(),
 		Labels:    []string{"draft"},
 		IsDraft:   true,
@@ -272,6 +322,24 @@ func (s *Service) ToggleStar(ctx context.Context, id string) (*models.Message, e
 		return nil, coreerrors.MessageNotFound(id)
 	}
 	msg.IsStarred = !msg.IsStarred
+	msg.Flags.Flagged = msg.IsStarred
+	if err := s.repository.Save(ctx, msg); err != nil {
+		return nil, err
+	}
+	return cloneMessage(msg), nil
+}
+
+// TogglePin pins a message to the top of its lists, or unpins it. The pin
+// lives in the local store only: IMAP has no flag for it.
+func (s *Service) TogglePin(ctx context.Context, id string) (*models.Message, error) {
+	msg, err := s.repository.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if msg == nil {
+		return nil, coreerrors.MessageNotFound(id)
+	}
+	msg.IsPinned = !msg.IsPinned
 	if err := s.repository.Save(ctx, msg); err != nil {
 		return nil, err
 	}
@@ -298,6 +366,40 @@ func (s *Service) MarkAsRead(ctx context.Context, id string) (*models.Message, e
 	return cloneMessage(msg), nil
 }
 
+// MarkAsUnread marks a message unread again, to come back to it. Like the
+// other flags it changes the local copy; a sync keeps it until the server's
+// own flag changes.
+func (s *Service) MarkAsUnread(ctx context.Context, id string) (*models.Message, error) {
+	msg, err := s.repository.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if msg == nil {
+		return nil, coreerrors.MessageNotFound(id)
+	}
+	if !msg.IsRead {
+		return cloneMessage(msg), nil
+	}
+	msg.IsRead = false
+	msg.Flags.Seen = false
+	if err := s.repository.Save(ctx, msg); err != nil {
+		return nil, err
+	}
+	return cloneMessage(msg), nil
+}
+
+// checkSendable refuses a message no server would take: one with nobody to go
+// to, or with more files than mail servers accept.
+func checkSendable(msg *models.Message) error {
+	if !models.HasRecipients(msg) {
+		return coreerrors.NoRecipients()
+	}
+	if total := models.AttachmentBytes(msg.Attachments); total > models.MaxAttachmentBytes {
+		return coreerrors.AttachmentsTooLarge(total, models.MaxAttachmentBytes)
+	}
+	return nil
+}
+
 // ToggleDelete toggles the deleted status in the local store only, so the
 // action is instant. Propagating a trash move to the IMAP server is a separate,
 // slower step — PushTrashMove — that callers run inline (CLI) or in the
@@ -313,6 +415,9 @@ func (s *Service) ToggleDelete(ctx context.Context, id string) (*models.Message,
 		return nil, coreerrors.MessageNotFound(id)
 	}
 	msg.IsDeleted = !msg.IsDeleted
+	// The server move is owed from here on, not from its first failure: quitting
+	// while it waits leaves it to the next sync. Restored here, it is off.
+	msg.Meta.TrashPending = msg.IsDeleted && s.onServer(msg)
 	if err := s.repository.Save(ctx, msg); err != nil {
 		return nil, err
 	}
@@ -322,7 +427,8 @@ func (s *Service) ToggleDelete(ctx context.Context, id string) (*models.Message,
 // PushTrashMove propagates a locally trashed message to the IMAP server and
 // records its new server location. It no-ops (without error) when the message
 // is no longer trashed — e.g. the user undid the delete before the push ran —
-// or when it has no server copy to move.
+// or when it has no server copy to move. A move that fails marks the message
+// TrashPending, and the next sync of its account moves it (syncer).
 func (s *Service) PushTrashMove(ctx context.Context, id string) (*models.Message, error) {
 	msg, err := s.repository.GetByID(ctx, id)
 	if err != nil {
@@ -336,20 +442,42 @@ func (s *Service) PushTrashMove(ctx context.Context, id string) (*models.Message
 	}
 	trash, err := s.moveToServerTrash(ctx, msg)
 	if err != nil {
+		s.markTrashPending(ctx, id)
 		return nil, err
 	}
 	if trash == "" {
 		return cloneMessage(msg), nil
 	}
-	msg.Mailbox = trash
+	// The move took a round-trip (or several); read the message again so an
+	// undo made meanwhile is not overwritten with the copy read above.
+	current, err := s.repository.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if current == nil {
+		return nil, coreerrors.MessageNotFound(id)
+	}
+	current.Mailbox = trash
 	// The server assigned the message a new UID in the trash mailbox (unknown
 	// without COPYUID tracking); clear ours so later server operations never
 	// address the old mailbox with a stale UID.
-	msg.UID = 0
-	if err := s.repository.Save(ctx, msg); err != nil {
+	current.UID = 0
+	current.Meta.TrashPending = false
+	if err := s.repository.Save(ctx, current); err != nil {
 		return nil, err
 	}
-	return cloneMessage(msg), nil
+	return cloneMessage(current), nil
+}
+
+// markTrashPending leaves a failed move to the next sync, if the message is
+// still trashed. It is best effort: the move's error is what gets reported.
+func (s *Service) markTrashPending(ctx context.Context, id string) {
+	msg, err := s.repository.GetByID(ctx, id)
+	if err != nil || msg == nil || !msg.IsDeleted || msg.Meta.TrashPending {
+		return
+	}
+	msg.Meta.TrashPending = true
+	_ = s.repository.Save(ctx, msg)
 }
 
 // moveToServerTrash pushes a trash move to the owning account's IMAP server and
@@ -357,10 +485,14 @@ func (s *Service) PushTrashMove(ctx context.Context, id string) (*models.Message
 // drafts, demo mail, rows synced before UIDs were stored) and setups without an
 // IMAP transport are skipped: the move stays local-only, as before.
 func (s *Service) moveToServerTrash(ctx context.Context, msg *models.Message) (string, error) {
-	if s.imapFactory == nil || msg.UID == 0 || strings.TrimSpace(msg.Mailbox) == "" {
+	if !s.onServer(msg) {
 		return "", nil
 	}
-	imapRepo, err := s.imapFactory(msg.AccountID)
+	lock := s.trashLock(msg.AccountID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	imapRepo, err := s.connectIMAP(ctx, msg.AccountID)
 	if err != nil {
 		return "", err
 	}
@@ -374,6 +506,42 @@ func (s *Service) moveToServerTrash(ctx context.Context, msg *models.Message) (s
 		return "", err
 	}
 	return trash, nil
+}
+
+// onServer reports whether msg has a server copy this service can move.
+func (s *Service) onServer(msg *models.Message) bool {
+	return s.imapFactory != nil && msg.UID != 0 && strings.TrimSpace(msg.Mailbox) != ""
+}
+
+// trashLock is the lock of one account's server trash moves.
+func (s *Service) trashLock(accountID string) *sync.Mutex {
+	value, _ := s.trashLocks.LoadOrStore(accountID, &sync.Mutex{})
+	lock, _ := value.(*sync.Mutex)
+	return lock
+}
+
+// connectIMAP opens the account's IMAP session. A server that cannot be
+// reached at all (refused, timed out) is tried again after each
+// connectRetry wait: nothing happened there, so a retry is safe. Any other
+// failure (a wrong password) is returned at once.
+func (s *Service) connectIMAP(ctx context.Context, accountID string) (ports.IMAPRepository, error) {
+	waits := s.connectRetry
+	if waits == nil {
+		waits = defaultConnectRetry()
+	}
+	for attempt := 0; ; attempt++ {
+		repo, err := s.imapFactory(accountID)
+		if err == nil || !errors.Is(err, coreerrors.ErrConnectionFailed) || attempt >= len(waits) {
+			return repo, err
+		}
+		timer := time.NewTimer(waits[attempt])
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, err
+		case <-timer.C:
+		}
+	}
 }
 
 // ArchiveMessage removes a message from inbox and marks it as archived.
@@ -476,8 +644,12 @@ func cloneMessage(msg *models.Message) *models.Message {
 		IsSpam:    msg.IsSpam,
 		IsDraft:   msg.IsDraft,
 		IsStarred: msg.IsStarred,
+		IsPinned:  msg.IsPinned,
 		IsDeleted: msg.IsDeleted,
 		Size:      msg.Size,
+		Meta:      msg.Meta.Clone(),
+		// A list row's files by name: the rows come without their data.
+		AttachmentSummary: slices.Clone(msg.AttachmentSummary),
 	}
 
 	result.Attachments = cloneAttachments(msg.Attachments)
@@ -496,10 +668,12 @@ func cloneAttachments(attachments []*models.Attachment) []*models.Attachment {
 			continue
 		}
 		cloned = append(cloned, &models.Attachment{
-			Filename: att.Filename,
-			Size:     att.Size,
-			MimeType: att.MimeType,
-			Data:     append([]byte{}, att.Data...),
+			Filename:  att.Filename,
+			Size:      att.Size,
+			MimeType:  att.MimeType,
+			Data:      append([]byte{}, att.Data...),
+			ContentID: att.ContentID,
+			Inline:    att.Inline,
 		})
 	}
 	if len(cloned) == 0 {

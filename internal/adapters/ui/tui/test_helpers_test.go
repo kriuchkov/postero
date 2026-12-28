@@ -28,6 +28,8 @@ type messageServiceStub struct {
 	sendCalls         []string
 	sendErr           error
 	markReadCalls     []string
+	markUnreadCalls   []string
+	starCalls         []string
 	markReadErr       error
 	archiveCalls      []string
 	archiveErr        error
@@ -41,6 +43,26 @@ type messageServiceStub struct {
 	lastSearch        models.SearchCriteria
 	composedDraftID   string
 	updatedDraftCall  *models.UpdateMessageRequest
+
+	unsubscribeCalls []string
+	unsubscribeFrom  string
+	unsubscribe      models.UnsubscribeResult
+	unsubscribeErr   error
+	// unsubscribeVia records the methods UnsubscribeVia was asked for; it
+	// answers with unsubscribeViaTarget.
+	unsubscribeVia       []models.UnsubscribeMethod
+	unsubscribeViaTarget string
+	inviteResponses      []models.CalendarResponse
+	inviteFrom           string
+	snoozeCalls          map[string]time.Time
+	wakeCalls            int
+	queueCalls           map[string]time.Time
+	cancelCalls          []string
+	flushCalls           int
+	flushReport          models.OutboxReport
+	knownAddresses       []string
+	decrypted            *models.Message
+	decryptCalls         []string
 }
 
 type draftAssistantStub struct {
@@ -162,7 +184,35 @@ func (s *messageServiceStub) UpdateDraft(
 }
 
 func (s *messageServiceStub) ToggleStar(_ context.Context, id string) (*models.Message, error) {
+	s.starCalls = append(s.starCalls, id)
+	for _, msg := range s.inbox {
+		if msg != nil && msg.ID == id {
+			msg.IsStarred = !msg.IsStarred
+			return msg, nil
+		}
+	}
+	return &models.Message{ID: id, IsStarred: true}, nil
+}
+
+func (s *messageServiceStub) MarkAsUnread(_ context.Context, id string) (*models.Message, error) {
+	s.markUnreadCalls = append(s.markUnreadCalls, id)
+	for _, msg := range s.inbox {
+		if msg != nil && msg.ID == id {
+			msg.IsRead = false
+			return msg, nil
+		}
+	}
 	return &models.Message{ID: id}, nil
+}
+
+func (s *messageServiceStub) TogglePin(_ context.Context, id string) (*models.Message, error) {
+	for _, msg := range s.inbox {
+		if msg != nil && msg.ID == id {
+			msg.IsPinned = !msg.IsPinned
+			return msg, nil
+		}
+	}
+	return &models.Message{ID: id, IsPinned: true}, nil
 }
 
 func (s *messageServiceStub) MarkAsRead(_ context.Context, id string) (*models.Message, error) {
@@ -253,6 +303,74 @@ func (s *messageServiceStub) AddLabel(_ context.Context, id, label string) (*mod
 	return &models.Message{ID: id, Labels: []string{label}}, nil
 }
 
+func (s *messageServiceStub) Unsubscribe(_ context.Context, id, from string) (models.UnsubscribeResult, error) {
+	s.unsubscribeCalls = append(s.unsubscribeCalls, id)
+	s.unsubscribeFrom = from
+	return s.unsubscribe, s.unsubscribeErr
+}
+
+// UnsubscribeVia answers the method preset in unsubscribe with unsubscribe
+// and unsubscribeErr, and any other method with success at
+// unsubscribeViaTarget.
+func (s *messageServiceStub) UnsubscribeVia(_ context.Context, id, from string, method models.UnsubscribeMethod) (models.UnsubscribeResult, error) {
+	s.unsubscribeVia = append(s.unsubscribeVia, method)
+	s.unsubscribeCalls = append(s.unsubscribeCalls, id)
+	s.unsubscribeFrom = from
+	if method == s.unsubscribe.Method {
+		return s.unsubscribe, s.unsubscribeErr
+	}
+	return models.UnsubscribeResult{Method: method, Target: s.unsubscribeViaTarget}, nil
+}
+
+func (s *messageServiceStub) RespondToInvitation(_ context.Context, _, from string, response models.CalendarResponse) error {
+	s.inviteResponses = append(s.inviteResponses, response)
+	s.inviteFrom = from
+	return nil
+}
+
+func (s *messageServiceStub) Snooze(_ context.Context, id string, until time.Time) (*models.Message, error) {
+	if s.snoozeCalls == nil {
+		s.snoozeCalls = map[string]time.Time{}
+	}
+	s.snoozeCalls[id] = until
+	return &models.Message{ID: id, Labels: []string{models.SnoozedLabel}, Meta: models.MessageMeta{SnoozedUntil: until}}, nil
+}
+
+func (s *messageServiceStub) WakeSnoozed(context.Context, time.Time) (int, error) {
+	s.wakeCalls++
+	return 0, nil
+}
+
+func (s *messageServiceStub) QueueMessage(_ context.Context, id string, sendAt time.Time) (*models.Message, error) {
+	if s.queueCalls == nil {
+		s.queueCalls = map[string]time.Time{}
+	}
+	s.queueCalls[id] = sendAt
+	return &models.Message{ID: id, Labels: []string{models.OutboxLabel}, Meta: models.MessageMeta{SendAt: sendAt}}, nil
+}
+
+func (s *messageServiceStub) CancelQueued(_ context.Context, id string) (*models.Message, error) {
+	s.cancelCalls = append(s.cancelCalls, id)
+	return &models.Message{ID: id, IsDraft: true, Labels: []string{"draft"}}, nil
+}
+
+func (s *messageServiceStub) FlushOutbox(context.Context, time.Time) (models.OutboxReport, error) {
+	s.flushCalls++
+	return s.flushReport, nil
+}
+
+func (s *messageServiceStub) KnownAddresses(context.Context, int) ([]string, error) {
+	return s.knownAddresses, nil
+}
+
+func (s *messageServiceStub) DecryptMessage(_ context.Context, id string) (*models.Message, error) {
+	if s.decrypted == nil {
+		return nil, errors.New("not encrypted")
+	}
+	s.decryptCalls = append(s.decryptCalls, id)
+	return s.decrypted, nil
+}
+
 func testModel() Model {
 	return testModelWithService(&messageServiceStub{inbox: sampleMessages()})
 }
@@ -260,7 +378,7 @@ func testModel() Model {
 func testModelWithService(service *messageServiceStub) Model {
 	messages := append([]*models.Message{}, service.inbox...)
 	m := Model{
-		state:            stateSidebar,
+		state:            stateList,
 		keys:             defaultKeyMap(),
 		styles:           DefaultStyles(),
 		sidebarItems:     []string{"Inbox", "Sent", "Drafts", "Archive", "Trash", "Spam"},
@@ -285,6 +403,7 @@ func testModelWithService(service *messageServiceStub) Model {
 		}(),
 		aiPromptInput:   textinput.New(),
 		contentViewport: viewport.New(0, 0),
+		docs:            &docCache{},
 		help:            help.New(),
 		toInput:         textinput.New(),
 		subjectInput:    textinput.New(),
@@ -295,7 +414,7 @@ func testModelWithService(service *messageServiceStub) Model {
 		}(),
 	}
 	m.accountEmails["work"] = "work@example.com"
-	m.applySearchInputStyles(false)
+	m.applySearchInputStyles()
 	return m
 }
 
@@ -534,7 +653,13 @@ func (s *messageServiceStub) filterMessages(criteria models.SearchCriteria) []*m
 		if len(criteria.Labels) > 0 && !containsAllLabels(msg.Labels, criteria.Labels) {
 			continue
 		}
+		if criteria.ThreadID != "" && msg.ThreadID != criteria.ThreadID {
+			continue
+		}
 		filtered = append(filtered, msg)
+	}
+	if criteria.PinnedFirst {
+		models.SortPinnedFirst(filtered)
 	}
 	if criteria.Offset >= len(filtered) {
 		return []*models.Message{}
@@ -557,7 +682,8 @@ func containsAllLabels(labels, expected []string) bool {
 }
 
 func filterTestLabels(labels []string, excluded string) []string {
-	filtered := labels[:0]
+	// A new slice: messages may share a labels slice.
+	filtered := make([]string, 0, len(labels))
 	for _, label := range labels {
 		if label != excluded {
 			filtered = append(filtered, label)

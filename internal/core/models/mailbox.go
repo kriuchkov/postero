@@ -19,6 +19,8 @@ const (
 	MailboxTrash   Mailbox = "trash"
 	MailboxSpam    Mailbox = "spam"
 	MailboxFlagged Mailbox = "flagged"
+	MailboxOutbox  Mailbox = OutboxLabel
+	MailboxSnoozed Mailbox = SnoozedLabel
 	MailboxAll     Mailbox = "all"
 )
 
@@ -40,6 +42,10 @@ func ParseMailbox(name string) (Mailbox, bool) {
 		return MailboxSpam, true
 	case string(MailboxFlagged), "starred":
 		return MailboxFlagged, true
+	case string(MailboxOutbox):
+		return MailboxOutbox, true
+	case string(MailboxSnoozed), "snooze":
+		return MailboxSnoozed, true
 	case string(MailboxAll):
 		return MailboxAll, true
 	default:
@@ -81,6 +87,12 @@ func (m Mailbox) Criteria(accountID string) SearchCriteria {
 	case MailboxFlagged:
 		criteria.IsStarred = &yes
 		criteria.IsDeleted = &no
+	case MailboxOutbox:
+		criteria.IsDeleted = &no
+		criteria.Labels = []string{string(MailboxOutbox)}
+	case MailboxSnoozed:
+		criteria.IsDeleted = &no
+		criteria.Labels = []string{string(MailboxSnoozed)}
 	case MailboxAll:
 		// No filter beyond the account scope.
 	}
@@ -94,6 +106,15 @@ func (m Mailbox) Contains(message *Message) bool {
 	return MatchesCriteria(message, m.Criteria(""))
 }
 
+// UnreadCriteria narrows the mailbox to its unread messages — what a badge or
+// a notification counts.
+func (m Mailbox) UnreadCriteria(accountID string) SearchCriteria {
+	criteria := m.Criteria(accountID)
+	unread := false
+	criteria.IsRead = &unread
+	return criteria
+}
+
 // MatchesCriteria reports whether a message satisfies the criteria. Storage
 // backends that cannot push the filter down to a query evaluate it here, so
 // every backend answers the same question the same way.
@@ -101,43 +122,39 @@ func MatchesCriteria(message *Message, criteria SearchCriteria) bool {
 	if message == nil {
 		return false
 	}
-	if criteria.Query != "" && !matchesFreeTextQuery(message, criteria.Query) {
+	return matchesText(message, criteria) && matchesFlags(message, criteria) && matchesScope(message, criteria)
+}
+
+func matchesText(message *Message, criteria SearchCriteria) bool {
+	switch {
+	case criteria.Query != "" && !matchesFreeTextQuery(message, criteria.Query),
+		criteria.Subject != "" && !containsFold(message.Subject, criteria.Subject),
+		criteria.From != "" && !containsFold(message.From, criteria.From),
+		criteria.To != "" && !containsFold(strings.Join(message.To, ","), criteria.To),
+		criteria.Body != "" && !containsFold(message.Body, criteria.Body):
 		return false
 	}
-	if criteria.Subject != "" && !containsFold(message.Subject, criteria.Subject) {
+	return true
+}
+
+func matchesFlags(message *Message, criteria SearchCriteria) bool {
+	switch {
+	case criteria.IsRead != nil && message.IsRead != *criteria.IsRead,
+		criteria.IsSpam != nil && message.IsSpam != *criteria.IsSpam,
+		criteria.IsDraft != nil && message.IsDraft != *criteria.IsDraft,
+		criteria.IsStarred != nil && message.IsStarred != *criteria.IsStarred,
+		criteria.IsDeleted != nil && message.IsDeleted != *criteria.IsDeleted:
 		return false
 	}
-	if criteria.From != "" && !containsFold(message.From, criteria.From) {
-		return false
-	}
-	if criteria.To != "" && !containsFold(strings.Join(message.To, ","), criteria.To) {
-		return false
-	}
-	if criteria.Body != "" && !containsFold(message.Body, criteria.Body) {
-		return false
-	}
-	if criteria.Since != nil && message.Date.Before(*criteria.Since) {
-		return false
-	}
-	if criteria.Before != nil && message.Date.After(*criteria.Before) {
-		return false
-	}
-	if criteria.IsRead != nil && message.IsRead != *criteria.IsRead {
-		return false
-	}
-	if criteria.IsSpam != nil && message.IsSpam != *criteria.IsSpam {
-		return false
-	}
-	if criteria.IsDraft != nil && message.IsDraft != *criteria.IsDraft {
-		return false
-	}
-	if criteria.IsStarred != nil && message.IsStarred != *criteria.IsStarred {
-		return false
-	}
-	if criteria.IsDeleted != nil && message.IsDeleted != *criteria.IsDeleted {
-		return false
-	}
-	if criteria.AccountID != "" && !strings.EqualFold(message.AccountID, criteria.AccountID) {
+	return true
+}
+
+func matchesScope(message *Message, criteria SearchCriteria) bool {
+	switch {
+	case criteria.Since != nil && message.Date.Before(*criteria.Since),
+		criteria.Before != nil && message.Date.After(*criteria.Before),
+		criteria.AccountID != "" && !strings.EqualFold(message.AccountID, criteria.AccountID),
+		criteria.ThreadID != "" && message.ThreadID != criteria.ThreadID:
 		return false
 	}
 	for _, label := range criteria.Labels {

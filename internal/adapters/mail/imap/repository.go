@@ -3,38 +3,53 @@ package imap
 import (
 	"context"
 	"crypto/tls"
-	stderrors "errors"
 	"fmt"
 	"io"
 	"math"
 	"net"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	// Register decoders for legacy charsets (koi8-r, windows-1251, …) so
 	// encoded-word headers and message bodies from Russian senders decode
 	// instead of showing raw "=?koi8-r?B?…?=" text.
 	_ "github.com/emersion/go-message/charset"
-	imail "github.com/emersion/go-message/mail"
 
 	goimap "github.com/emersion/go-imap"
 	imapclient "github.com/emersion/go-imap/client"
 	"github.com/go-faster/errors"
 
+	coreerrors "github.com/kriuchkov/postero/internal/core/errors"
 	"github.com/kriuchkov/postero/internal/core/models"
 	"github.com/kriuchkov/postero/internal/core/ports"
+	"github.com/kriuchkov/postero/pkg/mimeparse"
 )
 
 // Repository implements the IMAPRepository interface
 type Repository struct {
 	client    *imapclient.Client
 	connected bool
+	// timeout bounds the dial, the greeting and each short command (login,
+	// trash move, logout), so a server that stops answering is an error and
+	// not a wait without end. Fetching mail and IDLE take as long as they take.
+	timeout time.Duration
 }
+
+// commandTimeout is Repository.timeout outside tests.
+const commandTimeout = 30 * time.Second
 
 // NewRepository creates a new IMAP repository
 func NewRepository() ports.IMAPRepository {
-	return &Repository{}
+	return &Repository{timeout: commandTimeout}
+}
+
+// limited bounds the commands client runs until the returned func is called.
+func (r *Repository) limited(client *imapclient.Client) func() {
+	client.Timeout = r.timeout
+	return func() { client.Timeout = 0 }
 }
 
 type xoauth2Client struct {
@@ -57,13 +72,14 @@ func (a *xoauth2Client) Next(_ []byte) ([]byte, error) {
 func (r *Repository) Connect(ctx context.Context, host string, port int, username, password string, authType string, useTLS bool) error {
 	_ = ctx
 	address := net.JoinHostPort(host, strconv.Itoa(port))
+	dialer := &net.Dialer{Timeout: r.timeout}
 
 	var (
 		client *imapclient.Client
 		err    error
 	)
 	if useTLS {
-		client, err = imapclient.DialTLS(address, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
+		client, err = imapclient.DialWithDialerTLS(dialer, address, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
 	} else {
 		// Without TLS the LOGIN/XOAUTH2 credentials and all fetched mail travel in
 		// cleartext. Only permit that for loopback hosts (local testing); refuse
@@ -74,11 +90,12 @@ func (r *Repository) Connect(ctx context.Context, host string, port int, usernam
 				host,
 			)
 		}
-		client, err = imapclient.Dial(address)
+		client, err = imapclient.DialWithDialer(dialer, address)
 	}
 	if err != nil {
-		return errors.Wrap(err, "dial imap")
+		return coreerrors.ConnectionFailed(address, dialCause(err))
 	}
+	defer r.limited(client)()
 
 	if authType == "oauth2" {
 		if err := client.Authenticate(&xoauth2Client{username: username, token: password}); err != nil {
@@ -101,6 +118,21 @@ func (r *Repository) Connect(ctx context.Context, host string, port int, usernam
 	return nil
 }
 
+// dialCause is the short reason a dial failed: `connection refused` rather
+// than `dial tcp 192.0.2.10:993: connect: connection refused`, since the
+// error already names the server.
+func dialCause(err error) error {
+	var syscallErr *os.SyscallError
+	if errors.As(err, &syscallErr) {
+		return syscallErr.Err
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Err != nil {
+		return opErr.Err
+	}
+	return err
+}
+
 // isLoopbackHost reports whether host is localhost or a loopback IP, where a
 // plaintext connection cannot be observed by a network attacker.
 func isLoopbackHost(host string) bool {
@@ -118,6 +150,7 @@ func isLoopbackHost(host string) bool {
 func (r *Repository) Disconnect(ctx context.Context) error {
 	_ = ctx
 	if r.client != nil {
+		defer r.limited(r.client)()
 		if err := r.client.Logout(); err != nil {
 			return err
 		}
@@ -206,6 +239,7 @@ func (r *Repository) MoveToTrash(ctx context.Context, mailbox string, uid uint32
 	if uid == 0 {
 		return "", errors.New("message has no imap uid")
 	}
+	defer r.limited(r.client)()
 
 	trash, err := r.findTrashMailbox(mailbox)
 	if err != nil {
@@ -276,17 +310,17 @@ func toModelMessage(message *goimap.Message, section *goimap.BodySectionName, ma
 		return nil, errors.New("imap message envelope is empty")
 	}
 
-	body := ""
-	html := ""
-	var atts []*models.Attachment
+	var parsed mimeparse.Message
 	if reader := message.GetBody(section); reader != nil {
-		parsedBody, parsedHTML, parsedAtts, err := readMessageBody(reader)
-		if err != nil {
+		var err error
+		if parsed, err = readMessage(reader); err != nil {
 			return nil, err
 		}
-		body = parsedBody
-		html = parsedHTML
-		atts = parsedAtts
+	}
+	meta := parsed.Meta
+	meta.MessageID = models.NormalizeMessageID(message.Envelope.MessageId)
+	if meta.InReplyTo == "" {
+		meta.InReplyTo = mimeparse.FirstID(message.Envelope.InReplyTo)
 	}
 
 	result := &models.Message{
@@ -298,12 +332,14 @@ func toModelMessage(message *goimap.Message, section *goimap.BodySectionName, ma
 		To:          convertAddresses(message.Envelope.To),
 		Cc:          convertAddresses(message.Envelope.Cc),
 		Bcc:         convertAddresses(message.Envelope.Bcc),
-		Body:        body,
-		HTML:        html,
-		Attachments: atts,
+		Body:        parsed.Plain,
+		HTML:        parsed.HTML,
+		Attachments: parsed.Attachments,
+		Signed:      parsed.Signed,
+		Meta:        meta,
 		Date:        message.InternalDate,
 		Size:        int64(message.Size),
-		ThreadID:    strings.TrimSpace(message.Envelope.MessageId),
+		ThreadID:    threadIDFor(meta),
 		IsRead:      hasFlag(message.Flags, goimap.SeenFlag),
 		IsDraft:     hasFlag(message.Flags, goimap.DraftFlag),
 		IsStarred:   hasFlag(message.Flags, goimap.FlaggedFlag),
@@ -323,64 +359,22 @@ func toModelMessage(message *goimap.Message, section *goimap.BodySectionName, ma
 	return result, nil
 }
 
-func readMessageBody(reader io.Reader) (string, string, []*models.Attachment, error) {
-	mr, err := imail.CreateReader(reader)
+// threadIDFor files a message under its conversation's root Message-ID, in
+// the same "<id>" form message IDs take, so a thread's first message shares
+// its thread ID with its own ID.
+func threadIDFor(meta models.MessageMeta) string {
+	if root := meta.ThreadRoot(); root != "" {
+		return "<" + root + ">"
+	}
+	return ""
+}
+
+func readMessage(reader io.Reader) (mimeparse.Message, error) {
+	data, err := io.ReadAll(reader)
 	if err != nil {
-		// Fallback to raw readout
-		data, readErr := io.ReadAll(reader)
-		if readErr != nil {
-			return "", "", nil, errors.Wrap(readErr, "read raw message body")
-		}
-		return string(data), "", nil, errors.Wrap(err, "parse message body")
+		return mimeparse.Message{}, errors.Wrap(err, "read message")
 	}
-
-	var plainBody, htmlBody string
-	var attachments []*models.Attachment
-
-	for {
-		p, err := mr.NextPart()
-		if stderrors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			continue
-		}
-
-		switch h := p.Header.(type) {
-		case *imail.InlineHeader:
-			contentType, _, _ := h.ContentType()
-			b, _ := io.ReadAll(p.Body)
-
-			if strings.HasPrefix(contentType, "text/plain") {
-				if plainBody == "" {
-					plainBody = string(b)
-				}
-			} else if strings.HasPrefix(contentType, "text/html") {
-				if htmlBody == "" {
-					htmlBody = string(b)
-				}
-			}
-		case *imail.AttachmentHeader:
-			filename, _ := h.Filename()
-			contentType, _, _ := h.ContentType()
-			b, _ := io.ReadAll(p.Body)
-
-			if filename == "" {
-				filename = "unnamed_attachment"
-			}
-
-			attachments = append(attachments, &models.Attachment{
-				Filename: filename,
-				MimeType: contentType,
-				Size:     int64(len(b)),
-				Data:     b,
-			})
-		}
-	}
-
-	// If no structured parts but a raw body exists, might be needed,
-	// but go-message parses simple emails as single inline part.
-	return plainBody, htmlBody, attachments, nil
+	return mimeparse.Parse(data)
 }
 
 func intToUint32(value int) (uint32, bool) {

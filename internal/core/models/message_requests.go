@@ -14,6 +14,10 @@ type CreateMessageRequest struct {
 	HTML        string        `json:"html,omitempty"`
 	Labels      []string      `json:"labels,omitempty"`
 	Attachments []*Attachment `json:"attachments,omitempty"`
+	// ThreadID and Meta carry a reply's place in its conversation (and its
+	// In-Reply-To/References headers) from the draft to the sent message.
+	ThreadID string      `json:"thread_id,omitempty"`
+	Meta     MessageMeta `json:"meta,omitzero"`
 }
 
 // UpdateMessageRequest contains fields that may be updated on an existing draft.
@@ -25,6 +29,9 @@ type UpdateMessageRequest struct {
 	Cc        *[]string `json:"cc"`
 	Bcc       *[]string `json:"bcc"`
 	Body      *string   `json:"body"`
+	// Attachments, when set, replace the draft's files (an empty list
+	// removes them all); nil keeps the files it has.
+	Attachments *[]*Attachment `json:"attachments,omitempty"`
 }
 
 // SearchCriteria represents message search parameters.
@@ -42,7 +49,12 @@ type SearchCriteria struct {
 	IsStarred *bool
 	IsDeleted *bool
 	AccountID string
-	Labels    []string
-	Limit     int
-	Offset    int
+	// ThreadID limits the result to one conversation.
+	ThreadID string
+	Labels   []string
+	// PinnedFirst lists pinned messages ahead of the rest, each group newest
+	// first. It orders the result and filters nothing.
+	PinnedFirst bool
+	Limit       int
+	Offset      int
 }

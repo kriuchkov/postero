@@ -4,175 +4,140 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
-
-	"github.com/kriuchkov/postero/internal/core/models"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type listCursorMode int
 
 const (
 	listCursorNone listCursorMode = iota
-	listCursorPassive
 	listCursorActive
 	listCursorVisual
 )
 
-// renderList builds the list pane from a fixed header and a height-aware window of measured message cards.
+// renderList draws B's list at width×height: the column header (when the
+// layout has one), then the window of display rows that keeps the cursor
+// visible, then — while a further page loads — the loading row in the last
+// list row. With no messages it shows the loading row or the empty state at
+// the first list row.
 func renderList(m Model, width, height int) string {
-	style := m.styles.List.Width(width).Height(height)
-	emptyStyle := lipgloss.NewStyle().Foreground(m.styles.Palette.SubText)
-	trackStyle := lipgloss.NewStyle().Foreground(m.styles.Palette.Secondary)
-	thumbStyle := lipgloss.NewStyle().Foreground(m.styles.Palette.Faint)
-
-	if height < 1 {
-		return style.Render("")
+	if height < 1 || width < 1 {
+		return ""
 	}
-
-	innerWidth := max(width-2, 14)
-	listHeader := renderListHeader(m)
-	headerHeight := lipgloss.Height(listHeader)
-	availableItemsHeight := height - headerHeight
-	if availableItemsHeight < 1 {
-		return style.Render(listHeader)
+	cols := listRowColumns(m, width)
+	lines := make([]string, 0, height)
+	if height > 1 && cols.tier == tierWide && browseLayout(m).colHeader {
+		lines = append(lines, renderColumnHeader(m, cols))
 	}
+	n := height - len(lines)
 
 	if len(m.messages) == 0 {
-		if loadingRow, loadingHeight := renderListLoadingRow(m, innerWidth); loadingRow != "" {
-			body := lipgloss.Place(
-				innerWidth,
-				max(availableItemsHeight, loadingHeight),
-				lipgloss.Left,
-				lipgloss.Top,
-				loadingRow,
-			)
-			return style.Render(lipgloss.JoinVertical(lipgloss.Left, listHeader, body))
-		}
-		emptySubtitle := "Press ctrl+r to sync, or try another mailbox."
-		if len(m.accountNames) == 0 {
-			emptySubtitle = "No account yet — run :setup to add one."
-		}
-		emptyTitle := "No messages"
-		emptyTitleStyle := paneTitleStyle(m, stateList)
-		if strings.TrimSpace(m.searchQuery) != "" {
-			emptyTitle = "No matches"
-			emptySubtitle = "Refine the filter or press Esc to clear search."
-		}
-		empty := lipgloss.Place(
-			innerWidth,
-			availableItemsHeight,
-			lipgloss.Left,
-			lipgloss.Top,
-			lipgloss.JoinVertical(
-				lipgloss.Left,
-				emptyTitleStyle.Render(emptyTitle),
-				emptyStyle.Render(emptySubtitle),
-			),
-		)
-		return style.Render(lipgloss.JoinVertical(lipgloss.Left, listHeader, empty))
+		lines = append(lines, renderEmptyList(m, width, n)...)
+		return fitBlock(strings.Join(lines, "\n"), width, height)
 	}
 
-	scrollIndicatorWidth := 2
-	contentWidth := innerWidth - scrollIndicatorWidth - 1
-	if contentWidth < 10 {
-		contentWidth = innerWidth
-		scrollIndicatorWidth = 0
-	}
-
-	start, end := listWindowRangeForAvailableHeight(m, availableItemsHeight)
-
-	var renderedItems []string
-	renderedHeight := 0
-	for i := start; i < end; i++ {
-		cursorMode := currentListCursorMode(m, i)
-		card, cardHeight := renderListCard(m, m.messages[i], contentWidth, cursorMode)
-		if cardHeight == 0 {
-			continue
+	rows := buildListRows(m)
+	shown := listMessageRows(m, n)
+	start := listWindowStart(m.listOffset, listCursorRow(rows, m.listCursor), len(rows), shown)
+	for index := start; index < len(rows) && index < start+shown; index++ {
+		row := rows[index]
+		switch row.kind {
+		case listRowSection:
+			lines = append(lines, renderSectionRow(m, row.label, width))
+		case listRowBlank:
+			lines = append(lines, strings.Repeat(" ", width))
+		case listRowMessage:
+			lines = append(lines, renderMessageRow(m, m.messages[row.msgIndex], cols, currentListCursorMode(m, row.msgIndex)))
 		}
-		if renderedHeight > 0 && renderedHeight+cardHeight > availableItemsHeight {
+	}
+	if shown < n {
+		for len(lines) < height-1 {
+			lines = append(lines, strings.Repeat(" ", width))
+		}
+		lines = append(lines, renderListLoadingRow(m, width))
+	}
+	return fitBlock(strings.Join(lines, "\n"), width, height)
+}
+
+// renderEmptyList is the list body without messages: the loading row, or
+// the empty state, at col 3 of the first list row.
+func renderEmptyList(m Model, width, rows int) []string {
+	if m.messagesLoading {
+		return []string{renderListLoadingRow(m, width)}
+	}
+	title, subtitle := emptyMailbox(m)
+	if strings.TrimSpace(m.searchQuery) != "" {
+		title = "No matches"
+		subtitle = "Refine the filter or press Esc to clear search."
+	}
+	const indent = "   "
+	room := max(width-len(indent)-1, 1)
+	titleStyle := lipgloss.NewStyle().Foreground(m.styles.Palette.Text).Bold(true)
+	mutedStyle := lipgloss.NewStyle().Foreground(m.styles.Palette.SubText)
+	lines := []string{indent + titleStyle.Render(truncateText(title, room))}
+	wrapped := strings.Split(ansi.Wrap(subtitle, room, ""), "\n")
+	for index, line := range wrapped {
+		if len(lines) >= rows {
 			break
 		}
-		renderedItems = append(renderedItems, card)
-		renderedHeight += cardHeight
+		if len(lines) == rows-1 && index < len(wrapped)-1 {
+			// The last row that fits: cut what is left with `…`.
+			line = ansi.Truncate(strings.Join(wrapped[index:], " "), room, "…")
+		}
+		lines = append(lines, indent+mutedStyle.Render(line))
 	}
-	if loadingRow, loadingHeight := renderListLoadingRow(m, contentWidth); loadingRow != "" &&
-		renderedHeight+loadingHeight <= availableItemsHeight {
-		renderedItems = append(renderedItems, loadingRow)
-	}
-
-	itemsBody := lipgloss.JoinVertical(lipgloss.Left, renderedItems...)
-	// MaxWidth (not Width) here: the highlighted card rows carry a full-width
-	// background, and Width would re-wrap them, inserting a blank line after every
-	// row. The cards are already contentWidth wide, so MaxWidth only bounds them.
-	itemsBody = lipgloss.NewStyle().MaxWidth(contentWidth).Height(availableItemsHeight).Render(itemsBody)
-
-	if scrollIndicatorWidth > 0 {
-		indicator := renderListScrollIndicator(availableItemsHeight, len(m.messages), len(renderedItems), start, trackStyle, thumbStyle)
-		itemsBody = lipgloss.JoinHorizontal(lipgloss.Top, itemsBody, " ", indicator)
-	}
-
-	body := lipgloss.JoinVertical(lipgloss.Left, listHeader, itemsBody)
-	return style.Render(body)
+	return lines
 }
 
-func renderListLoadingRow(m Model, width int) (string, int) {
-	if !m.messagesLoading || width < 10 {
-		return "", 0
-	}
-	frame := loadingFrames[m.loadingFrame%len(loadingFrames)]
-	loadingMore := m.fetchOffset > 0
-	label := frame + " Loading mailbox..."
-	if strings.TrimSpace(m.searchQuery) != "" {
-		label = frame + " Searching mailbox..."
-	}
-	if loadingMore {
-		label = frame + " Loading more messages..."
-		if strings.TrimSpace(m.searchQuery) != "" {
-			label = frame + " Searching more messages..."
+// emptyMailbox says what an empty folder means: a sync can fill the folders
+// the server keeps, while Drafts, Outbox and Snoozed fill from here.
+func emptyMailbox(m Model) (string, string) {
+	if strings.TrimSpace(m.activeTagID) == "" {
+		switch m.currentFolder() {
+		case "Drafts":
+			return "No drafts", "c writes a message; it stays here until you send it."
+		case "Outbox":
+			return "Nothing waiting to be sent", ":send-at in compose schedules a message."
+		case "Snoozed":
+			return "Nothing snoozed", "z hides a message until a time you pick."
 		}
 	}
-	row := listLoadingRowStyle(m, loadingMore).
-		Width(width).
-		Render(label)
-	return row, 1
+	if len(m.accountNames) == 0 {
+		return "No messages", "No account yet — run :setup to add one."
+	}
+	return "No messages", "Press ctrl+r to sync, or try another mailbox."
 }
 
-func listLoadingRowStyle(m Model, loadingMore bool) lipgloss.Style {
-	if loadingMore {
-		return lipgloss.NewStyle().
-			Foreground(m.styles.Palette.SubText)
+// renderListLoadingRow is the spinner (accent) and `Loading mailbox...`,
+// `Loading more messages...` or their search forms (muted), at col 3.
+func renderListLoadingRow(m Model, width int) string {
+	frame := loadingFrames[m.loadingFrame%len(loadingFrames)]
+	searching := strings.TrimSpace(m.searchQuery) != ""
+	label := " Loading mailbox..."
+	switch {
+	case m.fetchOffset > 0 && searching:
+		label = " Searching more messages..."
+	case m.fetchOffset > 0:
+		label = " Loading more messages..."
+	case searching:
+		label = " Searching mailbox..."
 	}
-	return lipgloss.NewStyle().
-		Bold(true).
-		Foreground(m.styles.Palette.Highlight).
-		Background(m.styles.Palette.Secondary).
-		Padding(0, 1)
+	room := max(width-rowLead, 0)
+	text := ansi.Truncate(frame+label, room, "…")
+	// The spinner frame is accented only when it survived the cut whole;
+	// a cut text is muted throughout, so no style splits a rune.
+	frameText, rest := "", text
+	if strings.HasPrefix(text, frame) {
+		frameText, rest = frame, text[len(frame):]
+	}
+	line := strings.Repeat(" ", min(rowLead, width)) +
+		lipgloss.NewStyle().Foreground(m.styles.Palette.Highlight).Render(frameText) +
+		lipgloss.NewStyle().Foreground(m.styles.Palette.SubText).Render(rest)
+	return padCells(line, width)
 }
 
-func renderListHeader(m Model) string {
-	headerStyle := paneTitleStyle(m, stateList)
-	subtitleStyle := paneSubtitleStyle(m, stateList).MarginBottom(1)
-	listHeader := lipgloss.JoinVertical(
-		lipgloss.Left,
-		headerStyle.Render(currentMailboxTitle(m)),
-		subtitleStyle.Render(mailboxSubtitle(m)),
-	)
-	if m.searchActive {
-		return lipgloss.JoinVertical(
-			lipgloss.Left,
-			listHeader,
-			lipgloss.NewStyle().Foreground(m.styles.Palette.Text).Render(m.searchInput.View()),
-		)
-	}
-	if strings.TrimSpace(m.searchQuery) != "" {
-		return lipgloss.JoinVertical(
-			lipgloss.Left,
-			listHeader,
-			lipgloss.NewStyle().Foreground(m.styles.Palette.SubText).Render("Filter: "+m.searchQuery),
-		)
-	}
-	return listHeader
-}
-
+// currentListCursorMode is how row index is drawn: the cursor row is active,
+// the rest of a visual range is visual, every other row plain.
 func currentListCursorMode(m Model, index int) listCursorMode {
 	if m.visualActive && m.state == stateList {
 		if lo, hi := visualRange(m); index >= lo && index <= hi {
@@ -182,101 +147,8 @@ func currentListCursorMode(m Model, index int) listCursorMode {
 			return listCursorVisual
 		}
 	}
-	if index != m.listCursor {
-		return listCursorNone
-	}
-	if m.state == stateList {
+	if index == m.listCursor {
 		return listCursorActive
 	}
-	return listCursorPassive
-}
-
-func listWindowRange(m Model, height int) (int, int) {
-	if len(m.messages) == 0 {
-		return 0, 0
-	}
-	if height < 1 {
-		return 0, len(m.messages)
-	}
-	availableItemsHeight := height - lipgloss.Height(renderListHeader(m))
-	if availableItemsHeight < 1 {
-		return 0, min(1, len(m.messages))
-	}
-	return listWindowRangeForAvailableHeight(m, availableItemsHeight)
-}
-
-// listWindowRangeForAvailableHeight expands around the cursor using estimated card heights so keyboard movement stays centered in the viewport.
-func listWindowRangeForAvailableHeight(m Model, availableItemsHeight int) (int, int) {
-	if len(m.messages) == 0 {
-		return 0, 0
-	}
-	if availableItemsHeight < 1 {
-		return 0, min(1, len(m.messages))
-	}
-
-	cursor := max(m.listCursor, 0)
-	if cursor >= len(m.messages) {
-		cursor = len(m.messages) - 1
-	}
-
-	start := cursor
-	usedHeight := listCardHeight(m.messages[cursor])
-	for start > 0 {
-		nextHeight := listCardHeight(m.messages[start-1])
-		if usedHeight+nextHeight > availableItemsHeight {
-			break
-		}
-		start--
-		usedHeight += nextHeight
-	}
-
-	end := cursor + 1
-	for end < len(m.messages) {
-		nextHeight := listCardHeight(m.messages[end])
-		if usedHeight+nextHeight > availableItemsHeight {
-			break
-		}
-		usedHeight += nextHeight
-		end++
-	}
-	return start, end
-}
-
-func listCardHeight(msg *models.Message) int {
-	if msg == nil {
-		return 0
-	}
-
-	// sender + subject + preview rows + bottom border; no inter-card margin.
-	height := 4
-	if renderMessageChips(msg, false) != "" {
-		height++
-	}
-	return height
-}
-
-func renderListScrollIndicator(height, total, visible, start int, trackStyle, thumbStyle lipgloss.Style) string {
-	if height <= 0 {
-		return ""
-	}
-	if total <= visible || visible <= 0 {
-		return lipgloss.NewStyle().Width(1).Height(height).Render("")
-	}
-
-	thumbHeight := min(max(int(float64(visible)/float64(total)*float64(height)), 1), height)
-	maxThumbTop := height - thumbHeight
-	thumbTop := 0
-	if total > visible && maxThumbTop > 0 {
-		thumbTop = int(float64(start) / float64(total-visible) * float64(maxThumbTop))
-	}
-
-	lines := make([]string, 0, height)
-	for i := range height {
-		if i >= thumbTop && i < thumbTop+thumbHeight {
-			lines = append(lines, thumbStyle.Render("▎"))
-			continue
-		}
-		lines = append(lines, trackStyle.Render("╎"))
-	}
-	return lipgloss.JoinVertical(lipgloss.Left, lines...)
+	return listCursorNone
 }

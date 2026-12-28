@@ -12,6 +12,7 @@ import (
 	"github.com/go-faster/errors"
 	_ "github.com/mattn/go-sqlite3" // required for database/sql SQLite driver registration.
 
+	coreerrors "github.com/kriuchkov/postero/internal/core/errors"
 	"github.com/kriuchkov/postero/internal/core/models"
 	"github.com/kriuchkov/postero/internal/core/ports"
 )
@@ -73,6 +74,7 @@ func (r *Repository) initSchema() error {
 		is_spam BOOLEAN,
 		is_draft BOOLEAN,
 		is_starred BOOLEAN,
+		is_pinned BOOLEAN DEFAULT 0,
 		size INTEGER,
 		flags_seen BOOLEAN,
 		flags_answered BOOLEAN,
@@ -82,7 +84,8 @@ func (r *Repository) initSchema() error {
 		flags_junk BOOLEAN,
 		attachments TEXT,
 		uid INTEGER DEFAULT 0,
-		mailbox TEXT DEFAULT ''
+		mailbox TEXT DEFAULT '',
+		meta TEXT DEFAULT ''
 	);
 	`
 	if _, err := r.db.ExecContext(context.Background(), query); err != nil {
@@ -94,6 +97,8 @@ func (r *Repository) initSchema() error {
 		"ALTER TABLE messages ADD COLUMN attachments TEXT",
 		"ALTER TABLE messages ADD COLUMN uid INTEGER DEFAULT 0",
 		"ALTER TABLE messages ADD COLUMN mailbox TEXT DEFAULT ''",
+		"ALTER TABLE messages ADD COLUMN meta TEXT DEFAULT ''",
+		"ALTER TABLE messages ADD COLUMN is_pinned BOOLEAN DEFAULT 0",
 	}
 	for _, stmt := range migrations {
 		if _, err := r.db.ExecContext(context.Background(), stmt); err != nil &&
@@ -107,6 +112,8 @@ func (r *Repository) initSchema() error {
 	indexes := []string{
 		`CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(date DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_messages_acct_date ON messages(account_id, date DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_messages_pinned_date ON messages(is_pinned DESC, date DESC)`,
 	}
 	for _, stmt := range indexes {
 		if _, err := r.db.ExecContext(context.Background(), stmt); err != nil {
@@ -119,12 +126,18 @@ func (r *Repository) initSchema() error {
 func (r *Repository) GetByID(ctx context.Context, id string) (*models.Message, error) {
 	query := `
 		SELECT id, account_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, body, html, date, labels, thread_id,
-		       is_read, is_spam, is_draft, is_starred, size,
-		       flags_seen, flags_answered, flags_flagged, flags_draft, flags_deleted, flags_junk, uid, mailbox, attachments
+		       is_read, is_spam, is_draft, is_starred, is_pinned, size,
+		       flags_seen, flags_answered, flags_flagged, flags_draft, flags_deleted, flags_junk, uid, mailbox, meta, attachments
 		FROM messages WHERE id = ?`
 
 	row := r.db.QueryRowContext(ctx, query, id)
-	return r.scanMessage(row)
+	msg, err := r.scanMessage(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		// The same domain error the file store returns, so callers can tell a
+		// missing message from a broken database.
+		return nil, coreerrors.MessageNotFound(id)
+	}
+	return msg, err
 }
 
 func (r *Repository) List(ctx context.Context, limit, offset int) ([]*models.Message, error) {
@@ -132,8 +145,8 @@ func (r *Repository) List(ctx context.Context, limit, offset int) ([]*models.Mes
 	// to load a full message.
 	query := `
 		SELECT id, account_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, body, html, date, labels, thread_id,
-		       is_read, is_spam, is_draft, is_starred, size,
-		       flags_seen, flags_answered, flags_flagged, flags_draft, flags_deleted, flags_junk, uid, mailbox
+		       is_read, is_spam, is_draft, is_starred, is_pinned, size,
+		       flags_seen, flags_answered, flags_flagged, flags_draft, flags_deleted, flags_junk, uid, mailbox, meta
 		FROM messages
 		ORDER BY date DESC
 		LIMIT ? OFFSET ?`
@@ -168,27 +181,27 @@ func searchFilter(criteria models.SearchCriteria) (string, []any) {
 	)
 
 	if criteria.Query != "" {
-		filter.WriteString(" AND (subject LIKE ? OR from_addr LIKE ? OR to_addrs LIKE ? OR body LIKE ?)")
+		filter.WriteString(" AND (subject LIKE ? ESCAPE '\\' OR from_addr LIKE ? ESCAPE '\\' OR to_addrs LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')")
 		for range 4 {
-			args = append(args, "%"+criteria.Query+"%")
+			args = append(args, containsPattern(criteria.Query))
 		}
 	}
 
 	if criteria.Subject != "" {
-		filter.WriteString(" AND subject LIKE ?")
-		args = append(args, "%"+criteria.Subject+"%")
+		filter.WriteString(" AND subject LIKE ? ESCAPE '\\'")
+		args = append(args, containsPattern(criteria.Subject))
 	}
 	if criteria.From != "" {
-		filter.WriteString(" AND from_addr LIKE ?")
-		args = append(args, "%"+criteria.From+"%")
+		filter.WriteString(" AND from_addr LIKE ? ESCAPE '\\'")
+		args = append(args, containsPattern(criteria.From))
 	}
 	if criteria.To != "" {
-		filter.WriteString(" AND to_addrs LIKE ?")
-		args = append(args, "%"+criteria.To+"%")
+		filter.WriteString(" AND to_addrs LIKE ? ESCAPE '\\'")
+		args = append(args, containsPattern(criteria.To))
 	}
 	if criteria.Body != "" {
-		filter.WriteString(" AND body LIKE ?")
-		args = append(args, "%"+criteria.Body+"%")
+		filter.WriteString(" AND body LIKE ? ESCAPE '\\'")
+		args = append(args, containsPattern(criteria.Body))
 	}
 	if criteria.Since != nil {
 		filter.WriteString(" AND date >= ?")
@@ -224,15 +237,28 @@ func searchFilter(criteria models.SearchCriteria) (string, []any) {
 		filter.WriteString(" AND account_id = ?")
 		args = append(args, criteria.AccountID)
 	}
+	if criteria.ThreadID != "" {
+		filter.WriteString(" AND thread_id = ?")
+		args = append(args, criteria.ThreadID)
+	}
 
 	// Handle Labels (Naive JSON string match for now)
 	// Stored as ["label1","label2"].
 	for _, label := range criteria.Labels {
-		filter.WriteString(" AND labels LIKE ?")
-		args = append(args, "%\""+label+"\"%")
+		filter.WriteString(" AND labels LIKE ? ESCAPE '\\'")
+		args = append(args, containsPattern(`"`+label+`"`))
 	}
 
 	return filter.String(), args
+}
+
+// containsPattern is a LIKE pattern matching text anywhere, with the text's
+// own % and _ taken literally. Unescaped, a search for "code is 4_2" would be a
+// wildcard probe — a way to guess text the caller was never shown (an agent
+// searching for a redacted one-time code, digit by digit).
+func containsPattern(text string) string {
+	escaped := strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(text)
+	return "%" + escaped + "%"
 }
 
 // Count reports how many messages match the criteria, ignoring Limit/Offset.
@@ -249,13 +275,29 @@ func (r *Repository) Count(ctx context.Context, criteria models.SearchCriteria) 
 	return count, nil
 }
 
+// attachmentSummaryColumn projects the attachments column down to the
+// metadata a list row shows (name, size, type, inline), leaving the data out.
+// A column that is NULL, not JSON or holds no objects yields "[]". JSON true
+// comes out of json_extract as 1, so inline is turned back into a JSON bool.
+const attachmentSummaryColumn = `(
+		SELECT json_group_array(json_object(
+			'filename', json_extract(value, '$.filename'),
+			'size', json_extract(value, '$.size'),
+			'mime_type', json_extract(value, '$.mime_type'),
+			'inline', CASE WHEN json_extract(value, '$.inline') THEN json('true') ELSE json('false') END))
+		FROM json_each(CASE WHEN json_valid(messages.attachments) THEN messages.attachments ELSE '[]' END)
+		WHERE json_type(value) = 'object'
+	) AS att_meta`
+
 func (r *Repository) Search(ctx context.Context, criteria models.SearchCriteria) ([]*models.Message, error) {
 	// Attachment blobs are intentionally excluded from search results; use
-	// GetByID to load a full message.
+	// GetByID to load a full message. Their metadata comes along as the
+	// read-only AttachmentSummary.
 	query := `
 		SELECT id, account_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, body, html, date, labels, thread_id,
-		       is_read, is_spam, is_draft, is_starred, size,
-		       flags_seen, flags_answered, flags_flagged, flags_draft, flags_deleted, flags_junk, uid, mailbox
+		       is_read, is_spam, is_draft, is_starred, is_pinned, size,
+		       flags_seen, flags_answered, flags_flagged, flags_draft, flags_deleted, flags_junk, uid, mailbox, meta,
+		       ` + attachmentSummaryColumn + `
 		FROM messages
 		WHERE 1=1
 	`
@@ -264,7 +306,11 @@ func (r *Repository) Search(ctx context.Context, criteria models.SearchCriteria)
 	// values are bound via args, so there is no SQL injection surface.
 	query += filter //nolint:gosec // G202: parameterized, constant fragments only
 
-	query += " ORDER BY date DESC"
+	if criteria.PinnedFirst {
+		query += " ORDER BY is_pinned DESC, date DESC"
+	} else {
+		query += " ORDER BY date DESC"
+	}
 
 	if criteria.Limit > 0 {
 		query += " LIMIT ?"
@@ -283,7 +329,7 @@ func (r *Repository) Search(ctx context.Context, criteria models.SearchCriteria)
 
 	var messages []*models.Message
 	for rows.Next() {
-		msg, err := r.scanMessageSummary(rows)
+		msg, err := r.scanMessageWithAttachmentSummary(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -343,10 +389,10 @@ func saveMessage(ctx context.Context, exec execContext, msg *models.Message) err
 	query := `
 		INSERT INTO messages (
 			id, account_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, body, html, date, labels, thread_id,
-			is_read, is_spam, is_draft, is_starred, size,
+			is_read, is_spam, is_draft, is_starred, is_pinned, size,
 			flags_seen, flags_answered, flags_flagged, flags_draft, flags_deleted, flags_junk, attachments,
-			uid, mailbox
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			uid, mailbox, meta
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			subject=excluded.subject,
 			from_addr=excluded.from_addr,
@@ -362,6 +408,7 @@ func saveMessage(ctx context.Context, exec execContext, msg *models.Message) err
 			is_spam=excluded.is_spam,
 			is_draft=excluded.is_draft,
 			is_starred=excluded.is_starred,
+			is_pinned=excluded.is_pinned,
 			size=excluded.size,
 			flags_seen=excluded.flags_seen,
 			flags_answered=excluded.flags_answered,
@@ -371,7 +418,8 @@ func saveMessage(ctx context.Context, exec execContext, msg *models.Message) err
 			flags_junk=excluded.flags_junk,
 			attachments=COALESCE(excluded.attachments, messages.attachments),
 			uid=excluded.uid,
-			mailbox=excluded.mailbox
+			mailbox=excluded.mailbox,
+			meta=excluded.meta
 	`
 
 	toAddrs, _ := json.Marshal(msg.To)
@@ -385,6 +433,8 @@ func saveMessage(ctx context.Context, exec execContext, msg *models.Message) err
 		encoded, _ := json.Marshal(msg.Attachments)
 		attachments = string(encoded)
 	}
+
+	meta, _ := json.Marshal(msg.Meta)
 
 	// Sync flags before save
 	msg.Flags.Deleted = msg.IsDeleted
@@ -408,6 +458,7 @@ func saveMessage(ctx context.Context, exec execContext, msg *models.Message) err
 		msg.IsSpam,
 		msg.IsDraft,
 		msg.IsStarred,
+		msg.IsPinned,
 		msg.Size,
 		msg.Flags.Seen,
 		msg.Flags.Answered,
@@ -418,6 +469,7 @@ func saveMessage(ctx context.Context, exec execContext, msg *models.Message) err
 		attachments,
 		msg.UID,
 		msg.Mailbox,
+		string(meta),
 	)
 	return err
 }
@@ -462,9 +514,43 @@ func (r *Repository) scanMessageSummary(row scanner) (*models.Message, error) {
 	return r.scanMessageInto(row)
 }
 
+// scanMessageWithAttachmentSummary reads a summary row followed by the
+// att_meta projection. The metadata goes into AttachmentSummary only:
+// Attachments stays nil, so a later Save keeps the stored blobs.
+func (r *Repository) scanMessageWithAttachmentSummary(row scanner) (*models.Message, error) {
+	var summary sql.NullString
+	msg, err := r.scanMessageInto(row, &summary)
+	if err != nil {
+		return nil, err
+	}
+	if summary.Valid && summary.String != "" {
+		var rows []attachmentMetaRow
+		if json.Unmarshal([]byte(summary.String), &rows) == nil && len(rows) > 0 {
+			infos := make([]models.AttachmentInfo, 0, len(rows))
+			for _, row := range rows {
+				infos = append(infos, models.AttachmentInfo{
+					Filename: row.Filename, Size: row.Size, MimeType: row.MimeType, Inline: row.Inline,
+				})
+			}
+			msg.AttachmentSummary = infos
+		}
+	}
+	return msg, nil
+}
+
+// attachmentMetaRow is one object of the att_meta projection: this
+// adapter's wire format, mapped onto the domain's AttachmentInfo.
+type attachmentMetaRow struct {
+	Filename string `json:"filename"`
+	Size     int64  `json:"size"`
+	MimeType string `json:"mime_type"`
+	Inline   bool   `json:"inline"`
+}
+
 func (r *Repository) scanMessageInto(row scanner, extra ...any) (*models.Message, error) {
 	var msg models.Message
 	var toAddrs, ccAddrs, bccAddrs, labels []byte
+	var meta sql.NullString
 
 	dest := []any{
 		&msg.ID,
@@ -483,6 +569,7 @@ func (r *Repository) scanMessageInto(row scanner, extra ...any) (*models.Message
 		&msg.IsSpam,
 		&msg.IsDraft,
 		&msg.IsStarred,
+		&msg.IsPinned,
 		&msg.Size,
 		&msg.Flags.Seen,
 		&msg.Flags.Answered,
@@ -492,6 +579,7 @@ func (r *Repository) scanMessageInto(row scanner, extra ...any) (*models.Message
 		&msg.Flags.Junk,
 		&msg.UID,
 		&msg.Mailbox,
+		&meta,
 	}
 	dest = append(dest, extra...)
 
@@ -503,9 +591,54 @@ func (r *Repository) scanMessageInto(row scanner, extra ...any) (*models.Message
 	_ = json.Unmarshal(ccAddrs, &msg.Cc)
 	_ = json.Unmarshal(bccAddrs, &msg.Bcc)
 	_ = json.Unmarshal(labels, &msg.Labels)
+	if meta.Valid && meta.String != "" {
+		_ = json.Unmarshal([]byte(meta.String), &msg.Meta)
+	}
 
 	// Sync generic fields with flags
 	msg.IsDeleted = msg.Flags.Deleted
 
 	return &msg, nil
+}
+
+// RecentAddresses lists the address columns of the most recent mail without
+// loading bodies, for ranking recipient completions.
+func (r *Repository) RecentAddresses(ctx context.Context, limit int) ([]models.AddressUse, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT from_addr, to_addrs, cc_addrs, labels FROM messages
+		WHERE flags_deleted = FALSE
+		ORDER BY date DESC
+		LIMIT ?`, limit)
+	if err != nil {
+		return nil, errors.Wrap(err, "list recent addresses")
+	}
+	defer rows.Close()
+
+	var uses []models.AddressUse
+	for rows.Next() {
+		var (
+			from                 string
+			to, cc, labelsColumn []byte
+			recipients, extra    []string
+			labels               []string
+		)
+		if err := rows.Scan(&from, &to, &cc, &labelsColumn); err != nil {
+			return nil, errors.Wrap(err, "scan recent addresses")
+		}
+		_ = json.Unmarshal(to, &recipients)
+		_ = json.Unmarshal(cc, &extra)
+		_ = json.Unmarshal(labelsColumn, &labels)
+		uses = append(uses, models.AddressUse{
+			From:       from,
+			Recipients: append(recipients, extra...),
+			Sent:       models.HasLabel(labels, string(models.MailboxSent)),
+		})
+	}
+	return uses, rows.Err()
+}
+
+// Close releases the database. Closing the last connection lets SQLite
+// checkpoint its write-ahead log and remove the -wal/-shm sidecar files.
+func (r *Repository) Close() error {
+	return r.db.Close()
 }

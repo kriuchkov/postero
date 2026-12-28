@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/zalando/go-keyring"
@@ -92,7 +93,7 @@ func TestSetupWizardAddsKnownProviderAccount(t *testing.T) {
 	assert.Equal(t, "alice", account.Name)
 	assert.Equal(t, "imap.gmail.com", account.IMAP.Host, "provider preset must be applied")
 	assert.Equal(t, "smtp.gmail.com", account.SMTP.Host)
-	assert.Contains(t, updated.sidebarItems, "  alice", "sidebar must show the new account")
+	assert.Contains(t, updated.accountNames, "alice", "the @ picker must list the new account")
 
 	path, err := config.ConfigFilePath()
 	require.NoError(t, err)
@@ -170,7 +171,7 @@ func TestSetupWizardEscSkips(t *testing.T) {
 	m := setupTestModel(t)
 
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
-	assert.Equal(t, stateSidebar, m.state)
+	assert.Equal(t, stateList, m.state)
 	assert.Contains(t, m.statusMessage, ":setup")
 }
 
@@ -182,7 +183,8 @@ func TestSetupWizardDemoButtonLoadsSampleInbox(t *testing.T) {
 	assert.Equal(t, stateList, updated.state)
 	assert.Contains(t, updated.statusMessage, "Demo mode")
 	assert.Equal(t, []string{"demo"}, updated.accountNames, "demo sets an in-memory account")
-	assert.Contains(t, updated.sidebarItems, "  demo")
+	assert.Contains(t, updated.accountNames, "demo")
+	assert.NotContains(t, updated.sidebarItems, "  demo", "the folder store holds folders only")
 	assert.False(t, updated.canSyncAccounts(), "demo must not attempt a real IMAP sync")
 	require.NotNil(t, cmd, "demo seeding must run")
 
@@ -221,4 +223,52 @@ func TestSetupCommandReopensWizard(t *testing.T) {
 
 	assert.Equal(t, stateSetup, m.state)
 	assert.NotEmpty(t, renderSetupView(m), "setup view must render")
+}
+
+// A wizard field with no width set used to draw only the first rune of its
+// placeholder ("> y" for you@example.com).
+func TestSetupFieldsShowWholePlaceholders(t *testing.T) {
+	for _, width := range []int{0, 160, 100, 60, 40} {
+		m := setupTestModel(t)
+		m.width, m.height = width, 30
+		if width == 0 {
+			m.height = 0
+		}
+		view := ansi.Strip(renderSetupView(m))
+		assert.Contains(t, view, "you@example.com", "width %d", width)
+		assert.Contains(t, view, "app password", "width %d", width)
+	}
+}
+
+// Leaving R through the wizard or :demo resets the whole-conversation view,
+// like every other way out of R (D32), so the next enter in B opens the
+// message alone.
+func TestSetupAndDemoResetReaderThreadView(t *testing.T) {
+	stubKeyring(t, nil)
+	t.Setenv("POSTERO_CONFIG_DIR", t.TempDir())
+	command := func(m Model, name string) Model {
+		m = updateModel(t, m, keyRune(':'))
+		for _, r := range name {
+			m = updateModel(t, m, keyRune(r))
+		}
+		return updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	}
+	inThread := func() Model {
+		m, _ := previewModel(t)
+		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+		m = updateModel(t, m, keyRune('t'))
+		require.Equal(t, stateContent, m.state)
+		require.True(t, m.threadView)
+		return m
+	}
+
+	m := command(inThread(), "setup")
+	require.Equal(t, stateSetup, m.state)
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	assert.Equal(t, stateList, m.state)
+	assert.False(t, m.threadView, ":setup then esc")
+
+	m = command(inThread(), "demo")
+	assert.Equal(t, stateList, m.state)
+	assert.False(t, m.threadView, ":demo")
 }

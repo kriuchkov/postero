@@ -8,9 +8,28 @@ import (
 
 	"github.com/kriuchkov/postero/internal/core/models"
 	"github.com/kriuchkov/postero/pkg/htmlmd"
+	"github.com/kriuchkov/postero/pkg/maildoc"
 )
 
-func (m Model) getFilteredBody(msg *models.Message) string {
+// getFilteredDocument is the document of a stored message, parsed once and
+// then served from the cache while the message stays the same. Text that must
+// not outlive the screen (a decrypted body) goes to parseDocument instead.
+func (m Model) getFilteredDocument(msg *models.Message) *maildoc.Document {
+	if doc := m.docs.get(msg); doc != nil {
+		return doc
+	}
+	doc, settled := m.parseDocument(msg)
+	if settled {
+		m.docs.put(msg, doc)
+	}
+	return doc
+}
+
+// parseDocument parses a message body for the reader. An HTML part is parsed
+// as HTML; a plain part, and anything an external filter produced, as plain
+// text — which is never read as markup. It reports false when a configured
+// filter failed, so the fallback shows now and the filter is tried again.
+func (m Model) parseDocument(msg *models.Message) (*maildoc.Document, bool) {
 	htmlBody, plainBody := msg.HTML, msg.Body
 	// Some servers deliver HTML in the plain Body field, or the "plain" alternative
 	// is itself HTML. Whenever the plain part looks like HTML, route it through the
@@ -24,34 +43,39 @@ func (m Model) getFilteredBody(msg *models.Message) string {
 
 	// Honour an explicit external filter first (e.g. w3m), if configured.
 	if out, ok := m.applyExternalFilter("text/html", htmlBody); ok {
-		return out
+		return maildoc.FromText(out), true
 	}
 	if out, ok := m.applyExternalFilter("text/plain", plainBody); ok {
-		return out
+		return maildoc.FromText(out), true
 	}
+	settled := !m.hasExternalFilter("text/html", htmlBody) && !m.hasExternalFilter("text/plain", plainBody)
 
-	// Prefer a plain-text part; otherwise convert HTML into readable Markdown so
-	// the reader never shows raw tags.
-	if strings.TrimSpace(plainBody) != "" {
-		return plainBody
-	}
+	// Prefer the HTML part: it carries the structure (quotes, lists, tables,
+	// link text) the reader can now show safely, while the plain alternative of
+	// a marketing mail is often a wall of raw tracking URLs. Its layout echoes
+	// (a logo's alt text over the same name, the subject as a headline) go.
 	if strings.TrimSpace(htmlBody) != "" {
-		return htmlmd.ToMarkdown(htmlBody)
+		return maildoc.FromHTML(htmlBody).WithoutEchoes(msg.Subject), settled
 	}
-	return "No content."
+	if strings.TrimSpace(plainBody) != "" {
+		return maildoc.FromText(plainBody), settled
+	}
+	return maildoc.FromText("No content."), settled
+}
+
+// hasExternalFilter reports whether a filter is configured for the MIME type
+// and content has anything for it to work on.
+func (m Model) hasExternalFilter(mimeType, content string) bool {
+	return m.config != nil && m.config.Filters[mimeType] != "" && strings.TrimSpace(content) != ""
 }
 
 // applyExternalFilter runs a configured filter command for the given MIME type
 // over content, returning (output, true) on success.
 func (m Model) applyExternalFilter(mimeType, content string) (string, bool) {
-	if m.config == nil || strings.TrimSpace(content) == "" {
+	if !m.hasExternalFilter(mimeType, content) {
 		return "", false
 	}
-	cmdStr, ok := m.config.Filters[mimeType]
-	if !ok || cmdStr == "" {
-		return "", false
-	}
-	out, err := applyFilterCmd(cmdStr, content)
+	out, err := applyFilterCmd(m.config.Filters[mimeType], content)
 	if err != nil {
 		return "", false
 	}

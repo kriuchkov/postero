@@ -20,10 +20,24 @@ const (
 type Service struct {
 	store       ports.MessageRepository
 	imapFactory func() ports.IMAPRepository
+	rules       []models.MailRule
+	crypto      ports.MessageCrypto
 }
 
 func NewService(store ports.MessageRepository, imapFactory func() ports.IMAPRepository) *Service {
 	return &Service{store: store, imapFactory: imapFactory}
+}
+
+// WithCrypto verifies the signatures of signed mail as it is synced.
+func (s *Service) WithCrypto(crypto ports.MessageCrypto) *Service {
+	s.crypto = crypto
+	return s
+}
+
+// WithRules files newly synced mail by the given rules.
+func (s *Service) WithRules(rules []models.MailRule) *Service {
+	s.rules = rules
+	return s
 }
 
 // SyncAccounts pulls every target mailbox and persists the fetched messages.
@@ -79,13 +93,59 @@ func (s *Service) syncTarget(ctx context.Context, target models.SyncTarget) ([]*
 
 	for _, msg := range messages {
 		s.adoptMessage(msg, target.AccountName)
-		s.mergeLocalState(ctx, msg)
+		if !s.mergeLocalState(ctx, msg) {
+			// Rules file mail once, when it first arrives; after that the
+			// user's own moves are what count.
+			models.ApplyRules(s.rules, msg)
+		}
+		s.verifySignature(ctx, msg)
 	}
 	if err := s.persist(ctx, target.AccountName, messages); err != nil {
 		return nil, err
 	}
+	s.pushPendingTrash(ctx, repo, target.AccountName)
 
 	return messages, nil
+}
+
+// pushPendingTrash moves the account's messages whose trash move is still owed
+// (TrashPending, set by the message service) to the server's trash,
+// over the sync's own connection. A move that fails again stays pending for
+// the next sync; it never fails the sync.
+func (s *Service) pushPendingTrash(ctx context.Context, repo ports.IMAPRepository, accountName string) {
+	deleted := true
+	trashed, err := s.store.Search(ctx, models.SearchCriteria{AccountID: accountName, IsDeleted: &deleted})
+	if err != nil {
+		return
+	}
+	for _, listed := range trashed {
+		if listed == nil || !listed.Meta.TrashPending {
+			continue
+		}
+		// Search may return summaries; save the full message.
+		msg, err := s.store.GetByID(ctx, listed.ID)
+		if err != nil || msg == nil || !msg.IsDeleted || !msg.Meta.TrashPending {
+			continue
+		}
+		if msg.UID == 0 || strings.TrimSpace(msg.Mailbox) == "" {
+			// Nothing on the server to move.
+			msg.Meta.TrashPending = false
+			_ = s.store.Save(ctx, msg)
+			continue
+		}
+		trash, err := repo.MoveToTrash(ctx, msg.Mailbox, msg.UID)
+		if err != nil {
+			continue
+		}
+		// Read again after the round-trip: an undo made meanwhile stands.
+		msg, err = s.store.GetByID(ctx, listed.ID)
+		if err != nil || msg == nil {
+			continue
+		}
+		msg.Mailbox, msg.UID = trash, 0
+		msg.Meta.TrashPending = false
+		_ = s.store.Save(ctx, msg)
+	}
 }
 
 // batchSaver is an optional capability: a store that can persist many messages
@@ -117,12 +177,13 @@ func (s *Service) adoptMessage(msg *models.Message, accountName string) {
 	// are only unique within one account, so scope every ID by account. Otherwise
 	// the same message delivered to two accounts (identical Message-ID) would
 	// collide into a single row and flip account_id on each sync.
-	if scoped := scopeMessageID(msg.ID, accountName); scoped != msg.ID {
-		if msg.ThreadID == msg.ID {
-			msg.ThreadID = scoped
-		}
-		msg.ID = scoped
+	// Threads are scoped the same way: a conversation is filed under its root
+	// Message-ID, which also names the root message itself.
+	if msg.ThreadID == "" {
+		msg.ThreadID = msg.ID
 	}
+	msg.ID = scopeMessageID(msg.ID, accountName)
+	msg.ThreadID = scopeMessageID(msg.ThreadID, accountName)
 	if msg.IsDraft {
 		msg.Labels = append(msg.Labels, "draft")
 	} else {
@@ -132,20 +193,32 @@ func (s *Service) adoptMessage(msg *models.Message, accountName string) {
 
 // mergeLocalState carries local-only message state from the stored copy onto a
 // freshly fetched one, so persisting the fetch doesn't undo the user's actions.
+// It reports whether a stored copy existed.
 // IMAP is fetch-only for now — moving a message to trash, archiving, marking as
 // spam/read/starred all happen purely in the local store and never reach the
 // server — so without this merge every sync would resurrect trashed messages
 // back into the inbox (the upsert overwrites labels and flags wholesale). The
 // server stays authoritative for content; the local copy for state.
-func (s *Service) mergeLocalState(ctx context.Context, msg *models.Message) {
+func (s *Service) mergeLocalState(ctx context.Context, msg *models.Message) bool {
+	// What the server says now is the baseline the next sync compares with.
+	server := models.ServerFlags{Seen: msg.IsRead, Flagged: msg.IsStarred}
+	msg.Meta.ServerFlags = &server
 	existing, err := s.store.GetByID(ctx, msg.ID)
 	if err != nil || existing == nil {
-		return
+		return false
 	}
 	msg.IsDeleted = msg.IsDeleted || existing.IsDeleted
 	msg.IsSpam = msg.IsSpam || existing.IsSpam
-	msg.IsRead = msg.IsRead || existing.IsRead
-	msg.IsStarred = msg.IsStarred || existing.IsStarred
+	// Read and starred can be set and cleared both here and on another
+	// client (a phone), so they merge against the last fetch.
+	var lastSeen, lastFlagged *bool
+	if last := existing.Meta.ServerFlags; last != nil {
+		lastSeen, lastFlagged = &last.Seen, &last.Flagged
+	}
+	msg.IsRead = mergeFlag(server.Seen, existing.IsRead, lastSeen)
+	msg.IsStarred = mergeFlag(server.Flagged, existing.IsStarred, lastFlagged)
+	// The server has no pin; the stored one stands.
+	msg.IsPinned = existing.IsPinned
 	msg.Flags.Deleted = msg.IsDeleted
 	msg.Flags.Junk = msg.IsSpam
 	msg.Flags.Seen = msg.IsRead
@@ -155,6 +228,36 @@ func (s *Service) mergeLocalState(ctx context.Context, msg *models.Message) {
 	// taking the stored set loses nothing from the server.
 	if len(existing.Labels) > 0 {
 		msg.Labels = append([]string{}, existing.Labels...)
+	}
+	// A signature already found valid stays valid; one that could not be
+	// checked is checked again, since the signer's key may have been
+	// imported since.
+	if existing.Meta.Crypto != nil && existing.Meta.Crypto.SignatureValid {
+		msg.Meta.Crypto = existing.Meta.Crypto
+		msg.Signed = nil
+	}
+	// Snoozing, answers to invitations and a trash move still owed to the
+	// server are local-only too.
+	msg.Meta.SnoozedUntil = existing.Meta.SnoozedUntil
+	msg.Meta.TrashPending = existing.Meta.TrashPending
+	if msg.Meta.Calendar != nil && existing.Meta.Calendar != nil {
+		msg.Meta.Calendar.Response = existing.Meta.Calendar.Response
+	}
+	return true
+}
+
+// mergeFlag decides a flag the user sets both here and on other clients: the
+// local value stands until the server's changes from what the last fetch saw,
+// and then the server's is the newer one. Without a last fetch on record (mail
+// stored before it was kept), a flag set on either side stays set.
+func mergeFlag(server, local bool, last *bool) bool {
+	switch {
+	case last == nil:
+		return server || local
+	case server == *last:
+		return local
+	default:
+		return server
 	}
 }
 
@@ -169,4 +272,19 @@ func scopeMessageID(id, accountName string) string {
 		return "imap-" + accountName + "-" + after
 	}
 	return accountName + "-" + id
+}
+
+// verifySignature checks a signed message against the local keyring and
+// records the verdict. The signed bytes are dropped afterwards: they are only
+// carried for this check and never stored.
+func (s *Service) verifySignature(ctx context.Context, msg *models.Message) {
+	signed := msg.Signed
+	msg.Signed = nil
+	if signed == nil || s.crypto == nil || msg.Meta.Crypto == nil {
+		return
+	}
+	verdict := s.crypto.Verify(ctx, *signed)
+	msg.Meta.Crypto.SignatureValid = verdict.Valid
+	msg.Meta.Crypto.Signer = verdict.Signer
+	msg.Meta.Crypto.SignatureError = verdict.Problem
 }

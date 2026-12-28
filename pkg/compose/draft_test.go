@@ -88,3 +88,58 @@ func TestBuildForwardPrefixesSubjectOnce(t *testing.T) {
 	assert.Contains(t, draft.Body, "Forwarded message")
 	assert.Contains(t, draft.Body, "payload")
 }
+
+func TestBuildReplyThreadsTheReply(t *testing.T) {
+	t.Parallel()
+	original := &models.Message{
+		ID: "Gmail-<b@x>", AccountID: "Gmail", ThreadID: "Gmail-<a@x>", From: "a@example.com", Subject: "Plan",
+		Meta: models.MessageMeta{MessageID: "b@x", References: []string{"a@x"}},
+	}
+	draft := BuildReply(original, ReplyOptions{})
+	assert.Equal(t, "b@x", draft.InReplyTo)
+	assert.Equal(t, []string{"a@x", "b@x"}, draft.References)
+	assert.Equal(t, "Gmail-<a@x>", draft.ThreadID)
+	assert.Equal(t, models.MessageMeta{InReplyTo: "b@x", References: []string{"a@x", "b@x"}}, draft.Meta())
+}
+
+func TestBuildReplyGoesToReplyTo(t *testing.T) {
+	message := &models.Message{
+		ID:      "msg-list",
+		Subject: "Release notes",
+		From:    "Alice <alice@example.com>",
+		To:      []string{"dev@lists.example.org", "me@example.com"},
+		Cc:      []string{"bob@example.com"},
+		Meta:    models.MessageMeta{ReplyTo: []string{"Dev list <dev@lists.example.org>"}},
+	}
+
+	reply := BuildReply(message, ReplyOptions{Self: []string{"me@example.com"}})
+	assert.Equal(t, []string{"Dev list <dev@lists.example.org>"}, reply.To)
+	assert.Empty(t, reply.Cc)
+
+	// Reply all answers everyone the message went to, with Reply-To in the
+	// sender's place: the list once, never the sender's own address.
+	all := BuildReply(message, ReplyOptions{ReplyAll: true, Self: []string{"me@example.com"}})
+	assert.Equal(t, []string{"Dev list <dev@lists.example.org>"}, all.To)
+	assert.Equal(t, []string{"<bob@example.com>"}, all.Cc)
+
+	// The quote still names who wrote it.
+	assert.Contains(t, reply.Body, "Alice <alice@example.com> wrote:")
+}
+
+func TestBuildReplyWithoutReplyToGoesToTheSender(t *testing.T) {
+	message := &models.Message{
+		From: "Alice <alice@example.com>",
+		Meta: models.MessageMeta{ReplyTo: []string{"  "}},
+	}
+	assert.Equal(t, []string{"Alice <alice@example.com>"}, BuildReply(message, ReplyOptions{}).To)
+}
+
+func TestBuildForwardLeavesOutMissingHeaders(t *testing.T) {
+	message := &models.Message{ID: "m", From: "a@example.com", To: []string{"me@example.com"}, Subject: "Plan", Body: "payload"}
+
+	assert.Equal(t, "---------- Forwarded message ----------\nFrom: a@example.com\nSubject: Plan\nTo: me@example.com\n\npayload",
+		BuildForward(message, nil, "").Body)
+
+	message.Cc = []string{"boss@example.com"}
+	assert.Contains(t, BuildForward(message, nil, "").Body, "To: me@example.com\nCc: boss@example.com\n\npayload")
+}

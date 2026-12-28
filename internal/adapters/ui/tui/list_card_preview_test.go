@@ -34,9 +34,10 @@ func TestPreviewLineStripsHTMLAndIsBounded(t *testing.T) {
 	assert.Contains(t, preview, "Invoice", "preview should surface the readable text")
 }
 
-// TestRenderListCardFastOnLargeBody guards the O(n²) truncation regression: a card
-// built from a ~120 KB HTML body must render in well under a second.
-func TestRenderListCardFastOnLargeBody(t *testing.T) {
+// TestRenderMessageRowFastOnLargeBody guards the O(n²) truncation regression:
+// a row built from a ~120 KB HTML body must render in well under a second,
+// and must not show raw HTML.
+func TestRenderMessageRowFastOnLargeBody(t *testing.T) {
 	m := testModel()
 	msg := &models.Message{
 		ID:      "big-1",
@@ -47,25 +48,26 @@ func TestRenderListCardFastOnLargeBody(t *testing.T) {
 	}
 
 	start := time.Now()
-	card, _ := renderListCard(m, msg, 44, listCursorActive)
+	row := renderMessageRow(m, msg, listRowColumns(m, 160), listCursorActive)
 	elapsed := time.Since(start)
 
-	require.NotEmpty(t, card)
-	assert.NotContains(t, ansi.Strip(card), "<!DOCTYPE", "card must not render raw HTML")
-	assert.Less(t, elapsed, 500*time.Millisecond, "rendering a large card must stay cheap (no O(n²) truncation)")
+	require.NotEmpty(t, row)
+	assert.NotContains(t, ansi.Strip(row), "<!DOCTYPE", "a row must not render raw HTML")
+	assert.NotContains(t, ansi.Strip(row), "color:red", "a row must not leak CSS")
+	assert.Less(t, elapsed, 500*time.Millisecond, "rendering a large row must stay cheap (no O(n²) truncation)")
 }
 
-// TestGetFilteredBodyConvertsHTMLInPlainField guards the reader showing raw HTML
+// TestGetFilteredDocumentConvertsHTMLInPlainField guards the reader showing raw HTML
 // when a server delivers HTML inside the plain Body field.
-func TestGetFilteredBodyConvertsHTMLInPlainField(t *testing.T) {
+func TestGetFilteredDocumentConvertsHTMLInPlainField(t *testing.T) {
 	m := testModel()
 	msg := &models.Message{
 		ID:   "html-plain",
-		Body: "<h1>Электронный счёт</h1><p>за июль</p>",
+		Body: "<h1>Тестовая выписка</h1><p>за март</p>",
 	}
 
-	out := m.getFilteredBody(msg)
+	out := m.getFilteredDocument(msg).Markdown()
 
 	assert.NotContains(t, out, "<h1>", "HTML in the plain field must be converted, not shown raw")
-	assert.Contains(t, out, "Электронный счёт", "the readable text must survive conversion")
+	assert.Contains(t, out, "Тестовая выписка", "the readable text must survive conversion")
 }

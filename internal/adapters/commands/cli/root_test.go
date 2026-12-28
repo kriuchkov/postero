@@ -9,6 +9,7 @@ import (
 
 func TestRootCommandRegistersExpectedSubcommands(t *testing.T) {
 	expected := []string{
+		"agent",
 		"archive",
 		"auth",
 		"compose",
@@ -16,6 +17,8 @@ func TestRootCommandRegistersExpectedSubcommands(t *testing.T) {
 		"delete",
 		"forward",
 		"list",
+		"mcp",
+		"pin",
 		"read",
 		"reply",
 		"search",
@@ -23,6 +26,7 @@ func TestRootCommandRegistersExpectedSubcommands(t *testing.T) {
 		"spam",
 		"star",
 		"sync",
+		"thread",
 		"trash",
 	}
 

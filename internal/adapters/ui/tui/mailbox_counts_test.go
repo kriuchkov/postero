@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -52,15 +51,20 @@ func loadFirstPage(t *testing.T, m Model) Model {
 	return updateModel(t, m, counts)
 }
 
+// rulerText is B's header (tabs, ruler and counts) as drawn at 160 columns.
+func rulerText(m Model) string {
+	m.width, m.height = 160, 30
+	return ansi.Strip(renderHeader(m, m.width))
+}
+
 // TestMailboxCountsReportStoreTotalsNotLoadedPage guards the "30 messages that
-// silently became 46" bug: the list is paged, so the header and sidebar must
+// silently became 46" bug: the list is paged, so the ruler and folder counts must
 // report what the store holds, not how much of it has been paged in.
 func TestMailboxCountsReportStoreTotalsNotLoadedPage(t *testing.T) {
 	const (
-		total     = 46
-		unread    = 3
-		pageSize  = 30
-		sidebarUp = 24
+		total    = 46
+		unread   = 3
+		pageSize = 30
 	)
 	service := &messageServiceStub{inbox: pagedMailbox(total, unread)}
 	m := testModelWithService(service)
@@ -72,10 +76,9 @@ func TestMailboxCountsReportStoreTotalsNotLoadedPage(t *testing.T) {
 	require.Len(t, m.messages, pageSize, "only the first page is loaded")
 	require.True(t, m.mailboxCounts.valid, "counts must arrive with the page")
 
-	assert.Equal(t, fmt.Sprintf("%d messages, %d unread", total, unread), mailboxSubtitle(m),
-		"the header reports the mailbox total, not the loaded page")
-	assert.Equal(t, total, sidebarMailboxCount(m, "Inbox"))
-	assert.Contains(t, ansi.Strip(renderSidebar(m, sidebarUp, 18)), fmt.Sprintf("Inbox (%d)", total))
+	assert.Equal(t, total, folderCount(m, "Inbox"))
+	assert.Contains(t, rulerText(m), fmt.Sprintf("%d messages · %d unread", total, unread),
+		"the ruler reports the mailbox total, not the loaded page")
 }
 
 // TestMailboxCountsSurviveScrollingToTheNextPage: pulling in a second page must
@@ -87,7 +90,8 @@ func TestMailboxCountsSurviveScrollingToTheNextPage(t *testing.T) {
 	m.state = stateList
 	m = loadFirstPage(t, m)
 
-	before := mailboxSubtitle(m)
+	before := rulerCounts(m)
+	require.Contains(t, rulerText(m), "46 messages")
 
 	// Walk to the end of the loaded page so the next one is fetched.
 	for range 40 {
@@ -102,8 +106,9 @@ func TestMailboxCountsSurviveScrollingToTheNextPage(t *testing.T) {
 	}
 
 	require.Greater(t, len(m.messages), 30, "scrolling must have pulled the next page in")
-	assert.Equal(t, before, mailboxSubtitle(m), "the mailbox total must not change while paging")
-	assert.Equal(t, 46, sidebarMailboxCount(m, "Inbox"))
+	assert.Equal(t, before, rulerCounts(m), "the mailbox total must not change while paging")
+	assert.Contains(t, rulerText(m), "46 messages", "the ruler still shows the mailbox total")
+	assert.Equal(t, 46, folderCount(m, "Inbox"))
 }
 
 // TestMailboxCountsIgnoreStaleScope: a counts reply for a mailbox the user has
@@ -122,8 +127,9 @@ func TestMailboxCountsIgnoreStaleScope(t *testing.T) {
 	}
 	updated := updateModel(t, m, stale)
 
-	assert.NotEqual(t, 999, sidebarMailboxCount(updated, "Inbox"), "a stale reply must be dropped")
-	assert.NotContains(t, mailboxSubtitle(updated), "999")
+	assert.NotEqual(t, 999, folderCount(updated, "Inbox"), "a stale reply must be dropped")
+	assert.NotContains(t, rulerText(updated), "999")
+	assert.Contains(t, rulerText(updated), "46 messages")
 }
 
 // TestMailboxCriteriaMatchesSidebarSemantics pins the shared criteria builder:
@@ -172,8 +178,10 @@ func TestScopeCriteriaAppliesSearchOnTopOfMailbox(t *testing.T) {
 	assert.Equal(t, []string{"sent"}, criteria.Labels)
 	assert.Equal(t, "personal", criteria.AccountID)
 
-	_, ok = m.scopeCriteria("", strings.TrimSpace("Accounts:"), "", "")
-	assert.False(t, ok, "the accounts header is not a view")
+	// The folder store holds folders only (no account header rows), so the
+	// one row that is not a view is an empty one.
+	_, ok = m.scopeCriteria("", "  ", "", "")
+	assert.False(t, ok, "an empty folder is not a view")
 }
 
 // TestSidebarFallbackAgreesWithMailboxCriteria: before the store-side counts
@@ -186,9 +194,9 @@ func TestSidebarFallbackAgreesWithMailboxCriteria(t *testing.T) {
 	deletedSpam := &models.Message{ID: "s1", IsSpam: true, IsDeleted: true, Labels: []string{"inbox"}}
 	liveSpam := &models.Message{ID: "s2", IsSpam: true, Labels: []string{"inbox"}}
 
-	assert.False(t, sidebarMessageInMailbox(deletedSpam, "Spam"), "trashed spam is not in Spam")
-	assert.True(t, sidebarMessageInMailbox(deletedSpam, "Trash"), "trashed spam is in Trash")
-	assert.True(t, sidebarMessageInMailbox(liveSpam, "Spam"))
+	assert.False(t, folderHasMessage(deletedSpam, "Spam"), "trashed spam is not in Spam")
+	assert.True(t, folderHasMessage(deletedSpam, "Trash"), "trashed spam is in Trash")
+	assert.True(t, folderHasMessage(liveSpam, "Spam"))
 
 	spam, ok := mailboxCriteria("", "Spam")
 	require.True(t, ok)

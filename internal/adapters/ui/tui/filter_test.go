@@ -34,7 +34,7 @@ func TestApplyFilterCmdMissingBinaryFails(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestGetFilteredBodyUsesConfiguredFilters(t *testing.T) {
+func TestGetFilteredDocumentUsesConfiguredFilters(t *testing.T) {
 	t.Parallel()
 
 	m := Model{config: &config.Config{Filters: map[string]string{
@@ -44,14 +44,14 @@ func TestGetFilteredBodyUsesConfiguredFilters(t *testing.T) {
 
 	// HTML filter wins when HTML content exists.
 	msg := &models.Message{Body: "plain body", HTML: "<p>html</p>"}
-	assert.Equal(t, "<P>HTML</P>", strings.TrimSpace(m.getFilteredBody(msg)))
+	assert.Equal(t, "<P>HTML</P>", strings.TrimSpace(m.getFilteredDocument(msg).Markdown()))
 
 	// Plain filter applies when there is no HTML.
 	msg = &models.Message{Body: "plain body"}
-	assert.Equal(t, "PLAIN BODY", strings.TrimSpace(m.getFilteredBody(msg)))
+	assert.Equal(t, "PLAIN BODY", strings.TrimSpace(m.getFilteredDocument(msg).Markdown()))
 }
 
-func TestGetFilteredBodyFallsBackWhenFilterFails(t *testing.T) {
+func TestGetFilteredDocumentFallsBackWhenFilterFails(t *testing.T) {
 	t.Parallel()
 
 	m := Model{config: &config.Config{Filters: map[string]string{
@@ -59,25 +59,47 @@ func TestGetFilteredBodyFallsBackWhenFilterFails(t *testing.T) {
 	}}}
 
 	msg := &models.Message{Body: "raw body"}
-	assert.Equal(t, "raw body", m.getFilteredBody(msg))
+	assert.Equal(t, "raw body", m.getFilteredDocument(msg).Markdown())
 }
 
-func TestGetFilteredBodyDefaults(t *testing.T) {
+func TestGetFilteredDocumentDefaults(t *testing.T) {
 	t.Parallel()
 
 	var m Model // nil config
-	assert.Equal(t, "body", m.getFilteredBody(&models.Message{Body: "body"}))
+	assert.Equal(t, "body", m.getFilteredDocument(&models.Message{Body: "body"}).Markdown())
 	// With no external filter, HTML is converted to readable Markdown (never raw tags).
-	assert.Equal(t, "html", m.getFilteredBody(&models.Message{HTML: "<p>html</p>"}))
-	assert.Equal(t, "No content.", m.getFilteredBody(&models.Message{}))
+	assert.Equal(t, "html", m.getFilteredDocument(&models.Message{HTML: "<p>html</p>"}).Markdown())
+	assert.Equal(t, "No content.", m.getFilteredDocument(&models.Message{}).Markdown())
 }
 
-func TestGetFilteredBodyConvertsHTMLOnlyMessage(t *testing.T) {
+func TestGetFilteredDocumentConvertsHTMLOnlyMessage(t *testing.T) {
 	t.Parallel()
 
 	var m Model
-	out := m.getFilteredBody(&models.Message{HTML: "<h1>Title</h1><p>Hello <strong>world</strong></p>"})
+	out := m.getFilteredDocument(&models.Message{HTML: "<h1>Title</h1><p>Hello <strong>world</strong></p>"}).Markdown()
 	assert.Contains(t, out, "# Title")
 	assert.Contains(t, out, "Hello **world**")
 	assert.NotContains(t, out, "<")
+}
+
+func TestGetFilteredDocumentPrefersHTMLPart(t *testing.T) {
+	t.Parallel()
+
+	var m Model
+	doc := m.getFilteredDocument(&models.Message{
+		Body: "Plain: https://track.example/c/1?x=" + strings.Repeat("A", 40),
+		HTML: `<p>Rich <a href="https://track.example/c/1">link</a></p>`,
+	})
+	assert.Equal(t, "Rich [link](https://track.example/c/1)", doc.Markdown())
+}
+
+func TestGetFilteredDocumentNeverReadsPlainTextAsMarkup(t *testing.T) {
+	t.Parallel()
+
+	var m Model
+	doc := m.getFilteredDocument(&models.Message{Body: "[bank.com](https://evil.example) **x**"})
+	require.Len(t, doc.Blocks, 1)
+	for _, inline := range doc.Blocks[0].Inlines {
+		assert.NotEqual(t, "bank.com", inline.Text, "plain text must not become a link labelled by the sender")
+	}
 }

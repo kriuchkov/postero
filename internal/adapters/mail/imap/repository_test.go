@@ -10,6 +10,8 @@ import (
 	goimap "github.com/emersion/go-imap"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/kriuchkov/postero/internal/core/models"
 )
 
 func TestEnvelopeMessageID(t *testing.T) {
@@ -54,7 +56,8 @@ func TestReadMessageBodyPlainText(t *testing.T) {
 		"Hello, plain world.",
 	)
 
-	body, html, atts, err := readMessageBody(strings.NewReader(raw))
+	parsed, err := readMessage(strings.NewReader(raw))
+	body, html, atts := parsed.Plain, parsed.HTML, parsed.Attachments
 	require.NoError(t, err)
 	assert.Equal(t, "Hello, plain world."+crlf, body)
 	assert.Empty(t, html)
@@ -81,7 +84,8 @@ func TestReadMessageBodyMultipartAlternative(t *testing.T) {
 		"--alt--",
 	)
 
-	body, html, atts, err := readMessageBody(strings.NewReader(raw))
+	parsed, err := readMessage(strings.NewReader(raw))
+	body, html, atts := parsed.Plain, parsed.HTML, parsed.Attachments
 	require.NoError(t, err)
 	assert.Contains(t, body, "plain variant")
 	assert.Contains(t, html, "<p>rich variant</p>")
@@ -107,7 +111,8 @@ func TestReadMessageBodyFirstTextPartWins(t *testing.T) {
 		"--mix--",
 	)
 
-	body, _, _, err := readMessageBody(strings.NewReader(raw))
+	parsed, err := readMessage(strings.NewReader(raw))
+	body := parsed.Plain
 	require.NoError(t, err)
 	assert.Contains(t, body, "first")
 	assert.NotContains(t, body, "second")
@@ -135,7 +140,8 @@ func TestReadMessageBodyBase64Attachment(t *testing.T) {
 		"--mix--",
 	)
 
-	body, _, atts, err := readMessageBody(strings.NewReader(raw))
+	parsed, err := readMessage(strings.NewReader(raw))
+	body, atts := parsed.Plain, parsed.Attachments
 	require.NoError(t, err)
 	assert.Contains(t, body, "See attached.")
 	require.Len(t, atts, 1)
@@ -165,7 +171,8 @@ func TestReadMessageBodyAttachmentWithoutFilename(t *testing.T) {
 		"--mix--",
 	)
 
-	_, _, atts, err := readMessageBody(strings.NewReader(raw))
+	parsed, err := readMessage(strings.NewReader(raw))
+	atts := parsed.Attachments
 	require.NoError(t, err)
 	require.Len(t, atts, 1)
 	assert.Equal(t, "unnamed_attachment", atts[0].Filename)
@@ -183,7 +190,8 @@ func TestReadMessageBodyQuotedPrintable(t *testing.T) {
 		"Caf=C3=A9 =E2=80=94 encoded",
 	)
 
-	body, _, _, err := readMessageBody(strings.NewReader(raw))
+	parsed, err := readMessage(strings.NewReader(raw))
+	body := parsed.Plain
 	require.NoError(t, err)
 	assert.Contains(t, body, "Café — encoded")
 }
@@ -193,7 +201,8 @@ func TestReadMessageBodyMalformedFallsBackToRaw(t *testing.T) {
 
 	raw := "this is not a mime header" + crlf + "just text"
 
-	body, html, atts, err := readMessageBody(strings.NewReader(raw))
+	parsed, err := readMessage(strings.NewReader(raw))
+	body, html, atts := parsed.Plain, parsed.HTML, parsed.Attachments
 	require.Error(t, err, "malformed input must surface a parse error")
 	assert.Empty(t, html)
 	assert.Empty(t, atts)
@@ -298,4 +307,118 @@ func TestIsLoopbackHost(t *testing.T) {
 	assert.True(t, isLoopbackHost("::1"))
 	assert.False(t, isLoopbackHost("imap.gmail.com"))
 	assert.False(t, isLoopbackHost("8.8.8.8"))
+}
+
+func TestReadMessageBodyKeepsEmbeddedImagesByContentID(t *testing.T) {
+	t.Parallel()
+
+	payload := base64.StdEncoding.EncodeToString([]byte("PNGDATA"))
+	raw := mimeMessage(
+		"Subject: Inline image",
+		"MIME-Version: 1.0",
+		`Content-Type: multipart/related; boundary="rel"`,
+		"",
+		"--rel",
+		"Content-Type: text/html; charset=utf-8",
+		"",
+		`<p>Logo: <img src="cid:logo@example"></p>`,
+		"--rel",
+		"Content-Type: image/png",
+		"Content-Transfer-Encoding: base64",
+		"Content-ID: <logo@example>",
+		"",
+		payload,
+		"--rel",
+		"Content-Type: image/gif",
+		"",
+		"GIF-without-content-id",
+		"--rel--",
+	)
+
+	parsed, err := readMessage(strings.NewReader(raw))
+	html, atts := parsed.HTML, parsed.Attachments
+	require.NoError(t, err)
+	assert.Contains(t, html, "cid:logo@example")
+	require.Len(t, atts, 2)
+	assert.Equal(t, "logo@example", atts[0].ContentID)
+	assert.True(t, atts[0].Inline)
+	assert.Equal(t, "image/png", atts[0].MimeType)
+	assert.Equal(t, []byte("PNGDATA"), atts[0].Data)
+	assert.False(t, atts[1].Inline, "an image nothing can reference stays an ordinary attachment")
+}
+
+func TestReadMessageKeepsThreadingAndSenderHeaders(t *testing.T) {
+	t.Parallel()
+
+	raw := mimeMessage(
+		"Subject: Re: Plan",
+		"Message-ID: <c@x>",
+		"In-Reply-To: <b@x>",
+		"References: <a@x>",
+		" <b@x>",
+		"Reply-To: Billing <billing@elsewhere.example>",
+		"Authentication-Results: mx.example.net; spf=pass smtp.mailfrom=bank.example;",
+		" dkim=fail header.d=other.example; dkim=pass (2048-bit key) header.i=@bank.example; dmarc=pass header.from=bank.example",
+		"Authentication-Results: forged.example; dkim=pass header.d=evil.example; dmarc=pass",
+		"List-Unsubscribe: <http://plain.example/u>, <https://list.example/u?id=1>, <mailto:leave@list.example?subject=bye>",
+		"List-Unsubscribe-Post: List-Unsubscribe=One-Click",
+		"MIME-Version: 1.0",
+		"Content-Type: text/plain; charset=utf-8",
+		"",
+		"body",
+	)
+
+	parsed, err := readMessage(strings.NewReader(raw))
+	require.NoError(t, err)
+	meta := parsed.Meta
+	assert.Equal(t, "b@x", meta.InReplyTo)
+	assert.Equal(t, []string{"a@x", "b@x"}, meta.References)
+	assert.Equal(t, []string{`"Billing" <billing@elsewhere.example>`}, meta.ReplyTo)
+	require.NotNil(t, meta.Auth)
+	assert.Equal(t, models.AuthResults{
+		Server: "mx.example.net", SPF: "pass", DKIM: "pass", DMARC: "pass", DKIMDomain: "bank.example", FromDomain: "bank.example",
+	}, *meta.Auth, "only the topmost header, written by the receiving server, is believed")
+	require.NotNil(t, meta.Unsubscribe)
+	assert.Equal(t, models.Unsubscribe{HTTPS: "https://list.example/u?id=1", Mailto: "mailto:leave@list.example?subject=bye", OneClick: true}, *meta.Unsubscribe)
+}
+
+func TestReadMessageParsesInvitations(t *testing.T) {
+	t.Parallel()
+
+	raw := mimeMessage(
+		"Subject: Invitation",
+		"MIME-Version: 1.0",
+		`Content-Type: multipart/alternative; boundary="alt"`,
+		"",
+		"--alt",
+		"Content-Type: text/plain; charset=utf-8",
+		"",
+		"You are invited",
+		"--alt",
+		"Content-Type: text/calendar; charset=utf-8; method=REQUEST",
+		"",
+		"BEGIN:VCALENDAR",
+		"METHOD:REQUEST",
+		"BEGIN:VEVENT",
+		"UID:evt-1",
+		"SUMMARY:Planning",
+		"DTSTART:20260925T090000Z",
+		"ORGANIZER;CN=Ivan:mailto:ivan@example.com",
+		"END:VEVENT",
+		"END:VCALENDAR",
+		"--alt--",
+	)
+
+	parsed, err := readMessage(strings.NewReader(raw))
+	require.NoError(t, err)
+	require.NotNil(t, parsed.Meta.Calendar)
+	assert.Equal(t, "Planning", parsed.Meta.Calendar.Summary)
+	assert.True(t, parsed.Meta.Calendar.IsInvitation())
+}
+
+func TestThreadIDForFilesUnderTheRoot(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, "<a@x>", threadIDFor(models.MessageMeta{MessageID: "c@x", References: []string{"a@x", "b@x"}}))
+	assert.Equal(t, "<c@x>", threadIDFor(models.MessageMeta{MessageID: "c@x"}))
+	assert.Empty(t, threadIDFor(models.MessageMeta{}))
 }

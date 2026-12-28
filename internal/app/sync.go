@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-faster/errors"
 
+	"github.com/kriuchkov/postero/internal/adapters/crypto/gpg"
 	"github.com/kriuchkov/postero/internal/adapters/mail/imap"
 	"github.com/kriuchkov/postero/internal/config"
 	coreerrors "github.com/kriuchkov/postero/internal/core/errors"
@@ -13,11 +14,6 @@ import (
 	"github.com/kriuchkov/postero/internal/core/ports"
 	"github.com/kriuchkov/postero/internal/services/syncer"
 )
-
-// NewAccountSyncer wires the sync service with the IMAP transport.
-func NewAccountSyncer(store ports.MessageRepository) ports.AccountSyncer {
-	return syncer.NewService(store, imap.NewRepository)
-}
 
 // mailboxSyncer binds the whole-mailbox sync capability to a store and config so
 // the UI can drive it through the ports.MailboxSyncer boundary.
@@ -50,7 +46,26 @@ func SyncAccounts(ctx context.Context, store ports.MessageRepository, cfg *confi
 	if _, err := PurgeDemoMailbox(ctx, store); err != nil {
 		return nil, err
 	}
-	return NewAccountSyncer(store).SyncAccounts(ctx, targets)
+	return syncer.NewService(store, imap.NewRepository).
+		WithRules(RulesFromConfig(cfg)).
+		WithCrypto(gpg.New()).
+		SyncAccounts(ctx, targets)
+}
+
+// RulesFromConfig maps the configured filing rules into domain rules.
+func RulesFromConfig(cfg *config.Config) []models.MailRule {
+	if cfg == nil {
+		return nil
+	}
+	rules := make([]models.MailRule, 0, len(cfg.Rules))
+	for _, rule := range cfg.Rules {
+		rules = append(rules, models.MailRule{
+			Name: rule.Name, From: rule.From, To: rule.To, Subject: rule.Subject, Account: rule.Account,
+			ListOnly: rule.ListOnly, Label: rule.Label, Archive: rule.Archive, MarkRead: rule.MarkRead,
+			Spam: rule.Spam, Star: rule.Star,
+		})
+	}
+	return rules
 }
 
 // syncTargetsFromConfig resolves accounts and their credentials into

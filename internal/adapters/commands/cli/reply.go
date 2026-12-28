@@ -9,8 +9,10 @@ import (
 	"github.com/spf13/cobra"
 
 	appcore "github.com/kriuchkov/postero/internal/app"
+	"github.com/kriuchkov/postero/internal/config"
 	coreerrors "github.com/kriuchkov/postero/internal/core/errors"
 	"github.com/kriuchkov/postero/internal/core/models"
+	"github.com/kriuchkov/postero/pkg/compose"
 )
 
 var (
@@ -18,6 +20,7 @@ var (
 	replyBody    string
 	replyAll     bool
 	replySend    bool
+	replyNoSig   bool
 )
 
 var replyCmd = &cobra.Command{
@@ -32,11 +35,15 @@ var replyCmd = &cobra.Command{
 			return err
 		}
 
+		body := replyBody
+		if !replyNoSig {
+			body = compose.AppendSignature(body, replySignatureAccount(service, cfg, id).Signature)
+		}
 		var draft *models.Message
 		if replyAll {
-			draft, err = service.ReplyAllToMessage(context.Background(), id, replyBody)
+			draft, err = service.ReplyAllToMessage(context.Background(), id, body)
 		} else {
-			draft, err = service.ReplyToMessage(context.Background(), id, replyBody)
+			draft, err = service.ReplyToMessage(context.Background(), id, body)
 		}
 		if err != nil {
 			return errors.Wrap(err, "reply to message")
@@ -81,4 +88,21 @@ func init() {
 	replyCmd.Flags().StringVar(&replyBody, "body", "", "reply body")
 	replyCmd.Flags().BoolVar(&replyAll, "all", false, "reply to all recipients")
 	replyCmd.Flags().BoolVar(&replySend, "send", false, "send reply immediately")
+	replyCmd.Flags().BoolVar(&replyNoSig, "no-signature", false, "leave out the account signature")
+}
+
+// replySignatureAccount is the account a reply is sent from: --account, else
+// the account the original arrived on.
+func replySignatureAccount(service interface {
+	GetMessage(ctx context.Context, id string) (*models.Message, error)
+}, cfg *config.Config, id string,
+) config.AccountConfig {
+	selector := replyAccount
+	if strings.TrimSpace(selector) == "" {
+		if original, err := service.GetMessage(context.Background(), id); err == nil && original != nil {
+			selector = original.AccountID
+		}
+	}
+	account, _ := appcore.ResolveAccount(cfg, selector)
+	return account
 }

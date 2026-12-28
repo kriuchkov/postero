@@ -44,6 +44,10 @@ func appPasswordHint(provider string) string {
 }
 
 func (m *Model) enterSetupState() {
+	// The wizard is a screen of its own: leaving it lands on plain B, so R's
+	// whole-conversation view is reset here too (D32).
+	m.closePreview()
+	m.leaveReader()
 	m.state = stateSetup
 	m.setupFocus = setupFieldEmail
 	m.setupErr = ""
@@ -118,7 +122,7 @@ func (m Model) handleSetupKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.enterDemoMode()
 	case keyMatches(msg, m.keys.Esc):
 		// The wizard is skippable; the app still works for browsing local mail.
-		m.state = stateSidebar
+		m.state = stateList
 		m.setStatus("Setup skipped — run :setup any time to add an account")
 		return m, nil
 	case msg.Type == tea.KeyEnter:
@@ -235,6 +239,8 @@ func (m Model) submitSetup() (tea.Model, tea.Cmd) {
 // account. It sets an in-memory demo account and starts seeding the store.
 func (m Model) enterDemoMode() (tea.Model, tea.Cmd) {
 	m.applyDemoAccount()
+	m.closePreview()
+	m.leaveReader() // :demo can come from R; its thread view must not follow into B
 	m.state = stateList
 	m.setStatus("Demo mode — loading sample inbox...")
 	m.prepareFreshMessageFetch()
@@ -251,6 +257,19 @@ func setupAccountName(email string) string {
 	return local
 }
 
+// setupInputView renders a wizard field with a set width. A textinput with
+// Width 0 shows only the first rune of its placeholder ("y" for
+// "you@example.com"), so the copy drawn here gets the room the card has.
+func setupInputView(in textinput.Model, termWidth int) string {
+	width := 48
+	if termWidth > 0 {
+		// Card border and padding take 8 cells, the "> " prompt and cursor 3 more.
+		width = min(width, max(termWidth-11, len([]rune(in.Placeholder))))
+	}
+	in.Width = width
+	return in.View()
+}
+
 func renderSetupView(m Model) string {
 	labelStyle := lipgloss.NewStyle().Bold(true).Foreground(m.styles.Palette.Primary)
 	textStyle := lipgloss.NewStyle().Foreground(m.styles.Palette.Text)
@@ -262,7 +281,7 @@ func renderSetupView(m Model) string {
 		subStyle.Render("Add your first email account — it takes under a minute."),
 		"",
 		textStyle.Render("Email"),
-		m.setupEmailInput.View(),
+		setupInputView(m.setupEmailInput, m.width),
 	}
 
 	email := strings.TrimSpace(m.setupEmailInput.Value())
@@ -276,16 +295,16 @@ func renderSetupView(m Model) string {
 	lines = append(lines,
 		"",
 		textStyle.Render("Password"),
-		m.setupPasswordInput.View(),
+		setupInputView(m.setupPasswordInput, m.width),
 	)
 
 	if m.setupNeedsHosts() {
 		lines = append(lines,
 			"",
 			textStyle.Render("IMAP host (port 993, TLS)"),
-			m.setupIMAPInput.View(),
+			setupInputView(m.setupIMAPInput, m.width),
 			textStyle.Render("SMTP host (port 587, TLS)"),
-			m.setupSMTPInput.View(),
+			setupInputView(m.setupSMTPInput, m.width),
 		)
 	}
 

@@ -1,11 +1,13 @@
 # Demo AI config: a local command agent (stands in for OpenClaw / Claude Code).
-# The reply popup (press A) drives this — no API key, content stays local.
+# The AI REPLY block (press A) drives this — no API key, nothing leaves the machine.
 ai:
   default_reply_template: "reply-default"
   providers:
     agent:
       type: "command"
       command: ["./demo/reply_agent.sh"]
+      # The agent needs no key; a placeholder keeps pstr from looking one up in the OS keychain.
+      api_key_cmd: ["sh", "-c", "echo none"]
   templates:
     reply-default:
       mode: "reply"

@@ -72,10 +72,15 @@ func (r *Repository) Search(ctx context.Context, criteria models.SearchCriteria)
 	filtered := make([]*models.Message, 0, len(messages))
 	for _, message := range messages {
 		if models.MatchesCriteria(message, criteria) {
+			// The same read-only metadata the sqlite backend gives list rows.
+			message.AttachmentSummary = models.SummarizeAttachments(message.Attachments)
 			filtered = append(filtered, message)
 		}
 	}
 
+	if criteria.PinnedFirst {
+		models.SortPinnedFirst(filtered)
+	}
 	return paginateMessages(filtered, criteria.Limit, criteria.Offset), nil
 }
 

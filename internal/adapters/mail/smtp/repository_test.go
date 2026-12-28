@@ -128,3 +128,36 @@ func TestBuildMessagePayloadRendersMarkdownToHTML(t *testing.T) {
 	assert.Contains(t, text, "<h2>Hello</h2>", "HTML alternative is rendered from Markdown")
 	assert.Contains(t, text, "<strong>bold</strong>")
 }
+
+func TestBuildMessagePayloadThreadsReplies(t *testing.T) {
+	t.Parallel()
+	message := &models.Message{
+		ID: "draft-1", To: []string{"rcpt@example.com"}, Subject: "Re: Plan", Body: "ok",
+		Meta: models.MessageMeta{MessageID: "fixed@example.com", InReplyTo: "b@x", References: []string{"a@x", "b@x"}},
+	}
+	for _, withHTML := range []bool{false, true} {
+		if withHTML {
+			message.HTML = "<p>ok</p>"
+		}
+		payload, err := buildMessagePayload("sender@example.com", message)
+		require.NoError(t, err)
+		text := string(payload)
+		assert.Contains(t, text, "Message-Id: <fixed@example.com>")
+		assert.Contains(t, text, "In-Reply-To: <b@x>")
+		assert.Contains(t, text, "References: <a@x> <b@x>")
+	}
+}
+
+func TestBuildMessagePayloadDropsHostileThreadingIDs(t *testing.T) {
+	t.Parallel()
+	message := &models.Message{
+		ID: "draft-1", To: []string{"rcpt@example.com"}, Subject: "Re", Body: "ok",
+		Meta: models.MessageMeta{InReplyTo: "x@y>\r\nBcc: victim@example.com", References: []string{"a b@x", "good@x"}},
+	}
+	payload, err := buildMessagePayload("sender@example.com", message)
+	require.NoError(t, err)
+	text := string(payload)
+	assert.NotContains(t, text, "victim")
+	assert.NotContains(t, text, "In-Reply-To")
+	assert.Contains(t, text, "References: <good@x>")
+}

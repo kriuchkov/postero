@@ -1,0 +1,415 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1216" height="550" viewBox="0 0 1216 550" role="img">
+<title>postero: search, commands and the help</title>
+<style>text{font-family:ui-monospace,'SF Mono',SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace;font-size:14px;white-space:pre}.ti{fill:#9a9caa;font-size:13px}.pr{fill:#87ff87}.cm{fill:#d0d0d0}.cur{fill:#d0d0d0}.cap{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:14px;fill:#9a9caa}.key{fill:#2c2e3a;stroke:#40435a}.kt{fill:#fff;font-size:13px;font-weight:700}.fa{opacity:.45}.sc{visibility:hidden;animation-duration:10.6s;animation-timing-function:step-end;animation-iteration-count:infinite}.poster{visibility:visible}.pg{fill:#5f5fff;transform:scaleX(0);transform-box:fill-box;transform-origin:0 50%;animation-duration:10.6s;animation-timing-function:linear;animation-iteration-count:infinite}.cur{animation:blink 1s step-end infinite}@keyframes blink{50%{opacity:0}}.t0{fill:#cdd6f3;font-weight:700}.t1{fill:#9399b2}.t2{fill:#cdd6f3}.t3{fill:#9399b2;font-weight:700}.t4{fill:#89b3fa}.t5{fill:#cba6f7}.t6{fill:#f9e2af;font-weight:700}.t7{fill:#f9e2af}.t8{fill:#16171d}.t9{fill:#454759}.f0{fill:#232636}.f1{fill:#454759}.f2{fill:#d0d0d0}.f3{fill:#f9e2af}.s0{fill:none;stroke:#f9e2af}.s1{fill:none;stroke:#454759}@keyframes p0{0%,0.000%{transform:scaleX(0)}24.528%,100%{transform:scaleX(1)}}.p0{animation-name:p0}@keyframes p1{0%,24.528%{transform:scaleX(0)}47.170%,100%{transform:scaleX(1)}}.p1{animation-name:p1}@keyframes p2{0%,47.170%{transform:scaleX(0)}71.698%,100%{transform:scaleX(1)}}.p2{animation-name:p2}@keyframes p3{0%,71.698%{transform:scaleX(0)}100.000%,100%{transform:scaleX(1)}}.p3{animation-name:p3}@keyframes k0{0%{visibility:visible}24.528%,100%{visibility:hidden}}.k0{animation-name:k0}@keyframes k1{0%{visibility:hidden}24.528%{visibility:visible}47.170%,100%{visibility:hidden}}.k1{animation-name:k1}@keyframes k2{0%{visibility:hidden}47.170%{visibility:visible}71.698%,100%{visibility:hidden}}.k2{animation-name:k2}@keyframes k3{0%{visibility:hidden}71.698%{visibility:visible}100.000%,100%{visibility:hidden}}.k3{animation-name:k3}@media (prefers-reduced-motion:reduce){.sc,.pg,.ty,.cur{animation:none}}</style>
+<rect width="1216" height="550" rx="10" fill="#16171d" stroke="#2c2e3a"/>
+<path d="M0.5,34 V10.5 A10,10 0 0 1 10.5,0.5 H1205.5 A10,10 0 0 1 1215.5,10.5 V34 Z" fill="#1e1f27"/>
+<path d="M0.5,504 V539.5 A10,10 0 0 0 10.5,549.5 H1205.5 A10,10 0 0 0 1215.5,539.5 V504 Z" fill="#1e1f27"/>
+<path d="M0,34H1216M0,504H1216" stroke="#2c2e3a"/>
+<circle cx="20" cy="17.0" r="6" fill="#ff5f57"/>
+<circle cx="40" cy="17.0" r="6" fill="#febc2e"/>
+<circle cx="60" cy="17.0" r="6" fill="#28c840"/>
+<text class="ti" x="608" y="21.5" text-anchor="middle">postero</text>
+<g class="tour">
+<rect x="1074" y="525" width="26" height="4" rx="2" fill="#2c2e3a"/>
+<rect class="pg p0" x="1074" y="525" width="26" height="4" rx="2"/>
+<rect x="1106" y="525" width="26" height="4" rx="2" fill="#2c2e3a"/>
+<rect class="pg p1" x="1106" y="525" width="26" height="4" rx="2"/>
+<rect x="1138" y="525" width="26" height="4" rx="2" fill="#2c2e3a"/>
+<rect class="pg p2" x="1138" y="525" width="26" height="4" rx="2"/>
+<rect x="1170" y="525" width="26" height="4" rx="2" fill="#2c2e3a"/>
+<rect class="pg p3" x="1170" y="525" width="26" height="4" rx="2"/>
+</g>
+<g id="s-1" class="sc poster k0">
+<g transform="translate(20,48)">
+<rect class="f0" x="0" y="85" width="1167.6" height="17"/>
+<rect class="f1" x="0" y="25" width="92.4" height="1"/>
+<rect class="f1" x="151.2" y="25" width="16.8" height="1"/>
+<rect class="f1" x="168" y="24.5" width="75.6" height="2"/>
+<rect class="f1" x="243.6" y="25" width="16.8" height="1"/>
+<rect class="f1" x="260.4" y="24.5" width="67.2" height="2"/>
+<rect class="f1" x="327.6" y="25" width="16.8" height="1"/>
+<rect class="f1" x="344.4" y="24.5" width="50.4" height="2"/>
+<rect class="f1" x="394.8" y="25" width="16.8" height="1"/>
+<rect class="f1" x="411.6" y="24.5" width="67.2" height="2"/>
+<rect class="f1" x="478.8" y="25" width="16.8" height="1"/>
+<rect class="f1" x="495.6" y="24.5" width="75.6" height="2"/>
+<rect class="f1" x="571.2" y="25" width="16.8" height="1"/>
+<rect class="f1" x="588" y="24.5" width="50.4" height="2"/>
+<rect class="f1" x="638.4" y="25" width="16.8" height="1"/>
+<rect class="f1" x="655.2" y="24.5" width="58.8" height="2"/>
+<rect class="f1" x="714" y="25" width="109.2" height="1"/>
+<rect class="f1" x="915.6" y="25" width="8.4" height="1"/>
+<rect class="f1" x="1159.2" y="25" width="16.8" height="1"/>
+<rect class="f2" x="84" y="425" width="8.4" height="17"/>
+<rect class="f3" x="12.1" y="357" width="1" height="34"/>
+<rect class="f3" x="16.8" y="348" width="8.4" height="1"/>
+<rect class="f3" x="16.8" y="399" width="1142.4" height="1"/>
+<rect class="f3" x="92.4" y="24.5" width="58.8" height="2"/>
+<rect class="f3" x="739.2" y="348" width="420" height="1"/>
+<rect class="f3" x="1162.9" y="357" width="1" height="34"/>
+<rect class="f3" x="1" y="87" width="3" height="13"/>
+<path class="s0" d="M12.6,357V352.7A4.2,4.2 0 0 1 16.8,348.5H16.8"/>
+<path class="s0" d="M1159.2,348.5H1159.2A4.2,4.2 0 0 1 1163.4,352.7V357"/>
+<path class="s0" d="M12.6,391V395.3A4.2,4.2 0 0 0 16.8,399.5H16.8"/>
+<path class="s0" d="M1159.2,399.5H1159.2A4.2,4.2 0 0 0 1163.4,395.3V391"/>
+<text class="t0" x="8.4" y="12.6" textLength="58.8">postero</text>
+<text class="t0" x="100.8" y="12.6" textLength="42">Inbox</text>
+<text class="t1" x="176.4" y="12.6" textLength="58.8">Snoozed</text>
+<text class="t1" x="268.8" y="12.6" textLength="50.4">Drafts</text>
+<text class="t1" x="352.8" y="12.6" textLength="33.6">Sent</text>
+<text class="t1" x="420" y="12.6" textLength="50.4">Outbox</text>
+<text class="t1" x="504" y="12.6" textLength="58.8">Archive</text>
+<text class="t1" x="596.4" y="12.6" textLength="33.6">Spam</text>
+<text class="t1" x="663.6" y="12.6" textLength="42">Trash</text>
+<text class="t0" x="1050" y="12.6" textLength="100.8">All accounts</text>
+<text class="t1" x="1159.2" y="12.6">▾</text>
+<text class="t2" x="831.6" y="29.6" textLength="75.6">/ meeting</text>
+<text class="t1" x="932.4" y="29.6" textLength="218.4">1 of 5 messages · 1 unread</text>
+<text class="t1" x="25.2" y="63.6" textLength="33.6">from</text>
+<text class="t1" x="210" y="63.6" textLength="58.8">subject</text>
+<text class="t1" x="1041.6" y="63.6" textLength="42">files</text>
+<text class="t1" x="1134" y="63.6" textLength="33.6">date</text>
+<text class="t3" x="8.4" y="80.6" textLength="109.2">YESTERDAY · 1</text>
+<text class="t4" x="8.4" y="97.6">●</text>
+<text class="t0" x="25.2" y="97.6" textLength="134.4">john@company.com</text>
+<text class="t0" x="210" y="97.6" textLength="201.6">Meeting Tomorrow at 2 PM</text>
+<text class="t5" x="420" y="97.6" textLength="42">#work</text>
+<text class="t1" x="470.4" y="97.6" textLength="546">— Don't forget about our meeting tomorrow at 2 PM in the confere…</text>
+<text class="t1" x="1125.6" y="97.6" textLength="42">20:22</text>
+<text class="t3" x="33.6" y="352.6" textLength="42">focus</text>
+<text class="t6" x="92.4" y="352.6" textLength="134.4">john@company.com</text>
+<text class="t1" x="235.2" y="352.6" textLength="495.6">→ user@example.com · cc jane@company.com · Sun 27 Dec 20:22</text>
+<text class="t2" x="25.2" y="369.6" textLength="596.4">Don't forget about our meeting tomorrow at 2 PM in the conference room.</text>
+<text class="t1" x="8.4" y="437.6">/</text>
+<text class="t2" x="25.2" y="437.6" textLength="58.8">meeting</text>
+<text class="t1" x="739.2" y="437.6" textLength="117.6">backend search</text>
+<text class="t1" x="882" y="437.6" textLength="285.6">enter apply · esc clear · n/N move</text>
+</g>
+<rect class="key" x="20" y="515" width="26.4" height="24" rx="5"/><text class="kt" x="33.2" y="531.5" text-anchor="middle">/</text><text class="cap" x="58.4" y="532">search as you type</text>
+</g>
+<g id="s-2" class="sc k1">
+<g transform="translate(20,48)">
+<rect class="f0" x="0" y="85" width="1167.6" height="17"/>
+<rect class="f1" x="0" y="25" width="92.4" height="1"/>
+<rect class="f1" x="151.2" y="25" width="16.8" height="1"/>
+<rect class="f1" x="168" y="24.5" width="75.6" height="2"/>
+<rect class="f1" x="243.6" y="25" width="16.8" height="1"/>
+<rect class="f1" x="260.4" y="24.5" width="67.2" height="2"/>
+<rect class="f1" x="327.6" y="25" width="16.8" height="1"/>
+<rect class="f1" x="344.4" y="24.5" width="50.4" height="2"/>
+<rect class="f1" x="394.8" y="25" width="16.8" height="1"/>
+<rect class="f1" x="411.6" y="24.5" width="67.2" height="2"/>
+<rect class="f1" x="478.8" y="25" width="16.8" height="1"/>
+<rect class="f1" x="495.6" y="24.5" width="75.6" height="2"/>
+<rect class="f1" x="571.2" y="25" width="16.8" height="1"/>
+<rect class="f1" x="588" y="24.5" width="50.4" height="2"/>
+<rect class="f1" x="638.4" y="25" width="16.8" height="1"/>
+<rect class="f1" x="655.2" y="24.5" width="58.8" height="2"/>
+<rect class="f1" x="714" y="25" width="109.2" height="1"/>
+<rect class="f1" x="915.6" y="25" width="8.4" height="1"/>
+<rect class="f1" x="1159.2" y="25" width="16.8" height="1"/>
+<rect class="f3" x="12.1" y="357" width="1" height="34"/>
+<rect class="f3" x="16.8" y="348" width="8.4" height="1"/>
+<rect class="f3" x="16.8" y="399" width="1142.4" height="1"/>
+<rect class="f3" x="92.4" y="24.5" width="58.8" height="2"/>
+<rect class="f3" x="739.2" y="348" width="420" height="1"/>
+<rect class="f3" x="1162.9" y="357" width="1" height="34"/>
+<rect class="f3" x="1" y="87" width="3" height="13"/>
+<path class="s0" d="M12.6,357V352.7A4.2,4.2 0 0 1 16.8,348.5H16.8"/>
+<path class="s0" d="M1159.2,348.5H1159.2A4.2,4.2 0 0 1 1163.4,352.7V357"/>
+<path class="s0" d="M12.6,391V395.3A4.2,4.2 0 0 0 16.8,399.5H16.8"/>
+<path class="s0" d="M1159.2,399.5H1159.2A4.2,4.2 0 0 0 1163.4,395.3V391"/>
+<text class="t0" x="8.4" y="12.6" textLength="58.8">postero</text>
+<text class="t0" x="100.8" y="12.6" textLength="42">Inbox</text>
+<text class="t1" x="176.4" y="12.6" textLength="58.8">Snoozed</text>
+<text class="t1" x="268.8" y="12.6" textLength="50.4">Drafts</text>
+<text class="t1" x="352.8" y="12.6" textLength="33.6">Sent</text>
+<text class="t1" x="420" y="12.6" textLength="50.4">Outbox</text>
+<text class="t1" x="504" y="12.6" textLength="58.8">Archive</text>
+<text class="t1" x="596.4" y="12.6" textLength="33.6">Spam</text>
+<text class="t1" x="663.6" y="12.6" textLength="42">Trash</text>
+<text class="t0" x="1050" y="12.6" textLength="100.8">All accounts</text>
+<text class="t1" x="1159.2" y="12.6">▾</text>
+<text class="t2" x="831.6" y="29.6" textLength="75.6">/ meeting</text>
+<text class="t1" x="932.4" y="29.6" textLength="218.4">1 of 5 messages · 1 unread</text>
+<text class="t1" x="25.2" y="63.6" textLength="33.6">from</text>
+<text class="t1" x="210" y="63.6" textLength="58.8">subject</text>
+<text class="t1" x="1041.6" y="63.6" textLength="42">files</text>
+<text class="t1" x="1134" y="63.6" textLength="33.6">date</text>
+<text class="t3" x="8.4" y="80.6" textLength="109.2">YESTERDAY · 1</text>
+<text class="t4" x="8.4" y="97.6">●</text>
+<text class="t0" x="25.2" y="97.6" textLength="134.4">john@company.com</text>
+<text class="t0" x="210" y="97.6" textLength="201.6">Meeting Tomorrow at 2 PM</text>
+<text class="t5" x="420" y="97.6" textLength="42">#work</text>
+<text class="t1" x="470.4" y="97.6" textLength="546">— Don't forget about our meeting tomorrow at 2 PM in the confere…</text>
+<text class="t1" x="1125.6" y="97.6" textLength="42">20:22</text>
+<text class="t3" x="33.6" y="352.6" textLength="42">focus</text>
+<text class="t6" x="92.4" y="352.6" textLength="134.4">john@company.com</text>
+<text class="t1" x="235.2" y="352.6" textLength="495.6">→ user@example.com · cc jane@company.com · Sun 27 Dec 20:22</text>
+<text class="t2" x="25.2" y="369.6" textLength="596.4">Don't forget about our meeting tomorrow at 2 PM in the conference room.</text>
+<text class="t1" x="8.4" y="437.6" textLength="42">enter</text>
+<text class="t2" x="58.8" y="437.6" textLength="33.6">read</text>
+<text class="t1" x="117.6" y="437.6" textLength="42">space</text>
+<text class="t2" x="168" y="437.6" textLength="58.8">preview</text>
+<text class="t1" x="252" y="437.6">r</text>
+<text class="t2" x="268.8" y="437.6" textLength="42">reply</text>
+<text class="t1" x="336" y="437.6">a</text>
+<text class="t2" x="352.8" y="437.6" textLength="58.8">archive</text>
+<text class="t1" x="436.8" y="437.6">d</text>
+<text class="t2" x="453.6" y="437.6" textLength="42">trash</text>
+<text class="t1" x="520.8" y="437.6">z</text>
+<text class="t2" x="537.6" y="437.6" textLength="50.4">snooze</text>
+<text class="t1" x="613.2" y="437.6" textLength="25.2">tab</text>
+<text class="t2" x="646.8" y="437.6" textLength="58.8">mailbox</text>
+<text class="t1" x="730.8" y="437.6">/</text>
+<text class="t2" x="747.6" y="437.6" textLength="50.4">search</text>
+<text class="t1" x="823.2" y="437.6">?</text>
+<text class="t2" x="840" y="437.6" textLength="33.6">help</text>
+<text class="t2" x="974.4" y="437.6" textLength="193.2">1 match · n/N next/prev</text>
+</g>
+<rect class="key" x="20" y="515" width="60" height="24" rx="5"/><text class="kt" x="50" y="531.5" text-anchor="middle">enter</text><text class="cap" x="92" y="532">the matches, n/N to step through them</text>
+</g>
+<g id="s-3" class="sc k2">
+<g transform="translate(20,48)">
+<rect class="f0" x="0" y="85" width="1167.6" height="17"/>
+<rect class="f1" x="0" y="25" width="92.4" height="1"/>
+<rect class="f1" x="151.2" y="25" width="16.8" height="1"/>
+<rect class="f1" x="168" y="24.5" width="75.6" height="2"/>
+<rect class="f1" x="243.6" y="25" width="16.8" height="1"/>
+<rect class="f1" x="260.4" y="24.5" width="67.2" height="2"/>
+<rect class="f1" x="327.6" y="25" width="16.8" height="1"/>
+<rect class="f1" x="344.4" y="24.5" width="50.4" height="2"/>
+<rect class="f1" x="394.8" y="25" width="16.8" height="1"/>
+<rect class="f1" x="411.6" y="24.5" width="67.2" height="2"/>
+<rect class="f1" x="478.8" y="25" width="16.8" height="1"/>
+<rect class="f1" x="495.6" y="24.5" width="75.6" height="2"/>
+<rect class="f1" x="571.2" y="25" width="16.8" height="1"/>
+<rect class="f1" x="588" y="24.5" width="50.4" height="2"/>
+<rect class="f1" x="638.4" y="25" width="16.8" height="1"/>
+<rect class="f1" x="655.2" y="24.5" width="58.8" height="2"/>
+<rect class="f1" x="714" y="25" width="252" height="1"/>
+<rect class="f1" x="1159.2" y="25" width="16.8" height="1"/>
+<rect class="f2" x="25.2" y="425" width="8.4" height="17"/>
+<rect class="f3" x="12.1" y="357" width="1" height="34"/>
+<rect class="f3" x="16.8" y="348" width="8.4" height="1"/>
+<rect class="f3" x="16.8" y="399" width="1142.4" height="1"/>
+<rect class="f3" x="92.4" y="24.5" width="58.8" height="2"/>
+<rect class="f3" x="554.4" y="348" width="604.8" height="1"/>
+<rect class="f3" x="1162.9" y="357" width="1" height="34"/>
+<rect class="f3" x="1" y="87" width="3" height="13"/>
+<path class="s0" d="M12.6,357V352.7A4.2,4.2 0 0 1 16.8,348.5H16.8"/>
+<path class="s0" d="M1159.2,348.5H1159.2A4.2,4.2 0 0 1 1163.4,352.7V357"/>
+<path class="s0" d="M12.6,391V395.3A4.2,4.2 0 0 0 16.8,399.5H16.8"/>
+<path class="s0" d="M1159.2,399.5H1159.2A4.2,4.2 0 0 0 1163.4,395.3V391"/>
+<text class="t0" x="8.4" y="12.6" textLength="58.8">postero</text>
+<text class="t0" x="100.8" y="12.6" textLength="42">Inbox</text>
+<text class="t1" x="176.4" y="12.6" textLength="58.8">Snoozed</text>
+<text class="t1" x="268.8" y="12.6" textLength="50.4">Drafts</text>
+<text class="t1" x="352.8" y="12.6" textLength="33.6">Sent</text>
+<text class="t1" x="420" y="12.6" textLength="50.4">Outbox</text>
+<text class="t1" x="504" y="12.6" textLength="58.8">Archive</text>
+<text class="t1" x="596.4" y="12.6" textLength="33.6">Spam</text>
+<text class="t1" x="663.6" y="12.6" textLength="42">Trash</text>
+<text class="t0" x="1050" y="12.6" textLength="100.8">All accounts</text>
+<text class="t1" x="1159.2" y="12.6">▾</text>
+<text class="t1" x="974.4" y="29.6" textLength="176.4">5 messages · 2 unread</text>
+<text class="t1" x="25.2" y="63.6" textLength="33.6">from</text>
+<text class="t1" x="210" y="63.6" textLength="58.8">subject</text>
+<text class="t1" x="1041.6" y="63.6" textLength="42">files</text>
+<text class="t1" x="1134" y="63.6" textLength="33.6">date</text>
+<text class="t3" x="8.4" y="80.6" textLength="75.6">TODAY · 2</text>
+<text class="t7" x="8.4" y="97.6">★</text>
+<text class="t2" x="25.2" y="97.6" textLength="134.4">team@postero.dev</text>
+<text class="t2" x="210" y="97.6" textLength="151.2">Welcome to Postero</text>
+<text class="t5" x="369.6" y="97.6" textLength="84">#important</text>
+<text class="t1" x="462" y="97.6" textLength="554.4">— Welcome to Postero — a terminal-first email client in a single …</text>
+<text class="t1" x="1125.6" y="97.6" textLength="42">06:22</text>
+<text class="t2" x="25.2" y="114.6" textLength="134.4">tips@example.com</text>
+<text class="t2" x="210" y="114.6" textLength="260.4">Quick Tips for Email Management</text>
+<text class="t5" x="478.8" y="114.6" textLength="42">#tips</text>
+<text class="t1" x="529.2" y="114.6" textLength="487.2">— Here are some tips for effective email management: 1. U…</text>
+<text class="t1" x="1125.6" y="114.6" textLength="42">02:22</text>
+<text class="t3" x="8.4" y="148.6" textLength="109.2">YESTERDAY · 2</text>
+<text class="t4" x="8.4" y="165.6">●</text>
+<text class="t0" x="25.2" y="165.6" textLength="134.4">john@company.com</text>
+<text class="t0" x="210" y="165.6" textLength="201.6">Meeting Tomorrow at 2 PM</text>
+<text class="t5" x="420" y="165.6" textLength="42">#work</text>
+<text class="t1" x="470.4" y="165.6" textLength="546">— Don't forget about our meeting tomorrow at 2 PM in the confere…</text>
+<text class="t1" x="1125.6" y="165.6" textLength="42">20:22</text>
+<text class="t4" x="8.4" y="182.6">●</text>
+<text class="t0" x="25.2" y="182.6" textLength="159.6">manager@company.com</text>
+<text class="t0" x="210" y="182.6" textLength="176.4">Project Status Update</text>
+<text class="t5" x="394.8" y="182.6" textLength="42">#work</text>
+<text class="t1" x="445.2" y="182.6" textLength="478.8">— Can you provide a status update on the current project?</text>
+<text class="t1" x="1125.6" y="182.6" textLength="42">08:22</text>
+<text class="t3" x="8.4" y="216.6" textLength="92.4">EARLIER · 1</text>
+<text class="t2" x="25.2" y="233.6" textLength="386.4">newsletter@opensourc… Newsletter: January 2026</text>
+<text class="t5" x="420" y="233.6" textLength="100.8">#newsletters</text>
+<text class="t1" x="529.2" y="233.6" textLength="487.2">— Check out the latest updates from the open source commu…</text>
+<text class="t1" x="1117.2" y="233.6" textLength="50.4">26 Dec</text>
+<text class="t3" x="33.6" y="352.6" textLength="42">focus</text>
+<text class="t6" x="92.4" y="352.6" textLength="134.4">team@postero.dev</text>
+<text class="t1" x="235.2" y="352.6" textLength="310.8">→ user@example.com · Mon 28 Dec 06:22</text>
+<text class="t2" x="25.2" y="369.6" textLength="1117.2">Welcome to Postero — a terminal-first email client in a single binary. Read, triage, search, and reply with vim-style keys. No mouse,</text>
+<text class="t2" x="25.2" y="386.6" textLength="92.4">no browser.</text>
+<text class="t1" x="8.4" y="437.6">:</text>
+<text class="t8" x="25.2" y="437.6">c</text>
+<text class="t1" x="33.6" y="437.6" textLength="1142.4">ompose | compose-ai | reply-ai | reply-all-ai | inbox | sent | drafts | archive | trash | spam | outbox | snoozed | refresh | setup | de</text>
+</g>
+<rect class="key" x="20" y="515" width="26.4" height="24" rx="5"/><text class="kt" x="33.2" y="531.5" text-anchor="middle">:</text><text class="cap" x="58.4" y="532">commands, with completion</text>
+</g>
+<g id="s-4" class="sc k3">
+<g transform="translate(20,48)">
+<rect class="f1" x="0" y="25" width="92.4" height="1"/>
+<rect class="f1" x="12.1" y="357" width="1" height="34"/>
+<rect class="f1" x="16.8" y="348" width="8.4" height="1"/>
+<rect class="f1" x="16.8" y="399" width="50.4" height="1"/>
+<rect class="f1" x="92.4" y="24.5" width="58.8" height="2"/>
+<rect class="f1" x="151.2" y="25" width="16.8" height="1"/>
+<rect class="f1" x="168" y="24.5" width="75.6" height="2"/>
+<rect class="f1" x="243.6" y="25" width="16.8" height="1"/>
+<rect class="f1" x="260.4" y="24.5" width="67.2" height="2"/>
+<rect class="f1" x="327.6" y="25" width="16.8" height="1"/>
+<rect class="f1" x="344.4" y="24.5" width="50.4" height="2"/>
+<rect class="f1" x="394.8" y="25" width="16.8" height="1"/>
+<rect class="f1" x="411.6" y="24.5" width="67.2" height="2"/>
+<rect class="f1" x="478.8" y="25" width="16.8" height="1"/>
+<rect class="f1" x="495.6" y="24.5" width="75.6" height="2"/>
+<rect class="f1" x="571.2" y="25" width="16.8" height="1"/>
+<rect class="f1" x="588" y="24.5" width="50.4" height="2"/>
+<rect class="f1" x="638.4" y="25" width="16.8" height="1"/>
+<rect class="f1" x="655.2" y="24.5" width="58.8" height="2"/>
+<rect class="f1" x="714" y="25" width="252" height="1"/>
+<rect class="f1" x="1108.8" y="348" width="50.4" height="1"/>
+<rect class="f1" x="1108.8" y="399" width="50.4" height="1"/>
+<rect class="f1" x="1159.2" y="25" width="16.8" height="1"/>
+<rect class="f1" x="1162.9" y="357" width="1" height="34"/>
+<rect class="f1" x="1" y="87" width="3" height="13"/>
+<rect class="f3" x="70.9" y="51" width="1" height="357"/>
+<rect class="f3" x="75.6" y="42" width="8.4" height="1"/>
+<rect class="f3" x="75.6" y="416" width="8.4" height="1"/>
+<rect class="f3" x="134.4" y="42" width="966" height="1"/>
+<rect class="f3" x="151.2" y="416" width="949.2" height="1"/>
+<rect class="f3" x="1104.1" y="51" width="1" height="357"/>
+<path class="s0" d="M71.4,51V46.7A4.2,4.2 0 0 1 75.6,42.5H75.6"/>
+<path class="s0" d="M1100.4,42.5H1100.4A4.2,4.2 0 0 1 1104.6,46.7V51"/>
+<path class="s1" d="M12.6,357V352.7A4.2,4.2 0 0 1 16.8,348.5H16.8"/>
+<path class="s1" d="M1159.2,348.5H1159.2A4.2,4.2 0 0 1 1163.4,352.7V357"/>
+<path class="s1" d="M12.6,391V395.3A4.2,4.2 0 0 0 16.8,399.5H16.8"/>
+<path class="s1" d="M1159.2,399.5H1159.2A4.2,4.2 0 0 0 1163.4,395.3V391"/>
+<path class="s0" d="M71.4,408V412.3A4.2,4.2 0 0 0 75.6,416.5H75.6"/>
+<path class="s0" d="M1100.4,416.5H1100.4A4.2,4.2 0 0 0 1104.6,412.3V408"/>
+<text class="t9" x="8.4" y="12.6" textLength="58.8">postero</text>
+<text class="t9" x="100.8" y="12.6" textLength="42">Inbox</text>
+<text class="t9" x="176.4" y="12.6" textLength="58.8">Snoozed</text>
+<text class="t9" x="268.8" y="12.6" textLength="50.4">Drafts</text>
+<text class="t9" x="352.8" y="12.6" textLength="33.6">Sent</text>
+<text class="t9" x="420" y="12.6" textLength="50.4">Outbox</text>
+<text class="t9" x="504" y="12.6" textLength="58.8">Archive</text>
+<text class="t9" x="596.4" y="12.6" textLength="33.6">Spam</text>
+<text class="t9" x="663.6" y="12.6" textLength="42">Trash</text>
+<text class="t9" x="1050" y="12.6" textLength="117.6">All accounts ▾</text>
+<text class="t9" x="974.4" y="29.6" textLength="176.4">5 messages · 2 unread</text>
+<text class="t7" x="92.4" y="46.6" textLength="33.6">help</text>
+<text class="t9" x="25.2" y="63.6" textLength="33.6">from</text>
+<text class="t3" x="84" y="63.6" textLength="33.6">MOVE</text>
+<text class="t3" x="604.8" y="63.6" textLength="42">WRITE</text>
+<text class="t9" x="1134" y="63.6" textLength="33.6">date</text>
+<text class="t9" x="8.4" y="80.6" textLength="58.8">TODAY ·</text>
+<text class="t1" x="84" y="80.6" textLength="25.2">k/↑</text>
+<text class="t2" x="168" y="80.6" textLength="16.8">up</text>
+<text class="t1" x="604.8" y="80.6">c</text>
+<text class="t2" x="730.8" y="80.6" textLength="58.8">compose</text>
+<text class="t9" x="8.4" y="97.6" textLength="58.8">★ team@</text>
+<text class="t1" x="84" y="97.6" textLength="25.2">j/↓</text>
+<text class="t2" x="168" y="97.6" textLength="33.6">down</text>
+<text class="t1" x="604.8" y="97.6">r</text>
+<text class="t2" x="730.8" y="97.6" textLength="42">reply</text>
+<text class="t9" x="1125.6" y="97.6" textLength="42">06:22</text>
+<text class="t9" x="25.2" y="114.6" textLength="42">tips@</text>
+<text class="t1" x="84" y="114.6" textLength="67.2">tab/⇧tab</text>
+<text class="t2" x="168" y="114.6" textLength="176.4">next/previous mailbox</text>
+<text class="t1" x="604.8" y="114.6">R</text>
+<text class="t2" x="730.8" y="114.6" textLength="75.6">reply all</text>
+<text class="t9" x="1125.6" y="114.6" textLength="42">02:22</text>
+<text class="t1" x="84" y="131.6" textLength="16.8">←→</text>
+<text class="t2" x="168" y="131.6" textLength="33.6">tabs</text>
+<text class="t1" x="604.8" y="131.6">f</text>
+<text class="t2" x="730.8" y="131.6" textLength="58.8">forward</text>
+<text class="t9" x="8.4" y="148.6" textLength="58.8">YESTERD</text>
+<text class="t1" x="84" y="148.6" textLength="58.8">gg/home</text>
+<text class="t2" x="168" y="148.6" textLength="25.2">top</text>
+<text class="t1" x="604.8" y="148.6">A</text>
+<text class="t2" x="730.8" y="148.6" textLength="67.2">ai reply</text>
+<text class="t9" x="8.4" y="165.6" textLength="58.8">● john@</text>
+<text class="t1" x="84" y="165.6" textLength="42">G/end</text>
+<text class="t2" x="168" y="165.6" textLength="50.4">bottom</text>
+<text class="t9" x="1125.6" y="165.6" textLength="42">20:22</text>
+<text class="t9" x="8.4" y="182.6" textLength="58.8">● manag</text>
+<text class="t1" x="84" y="182.6" textLength="50.4">ctrl+d</text>
+<text class="t2" x="168" y="182.6" textLength="75.6">half down</text>
+<text class="t3" x="604.8" y="182.6" textLength="33.6">UNDO</text>
+<text class="t9" x="1125.6" y="182.6" textLength="42">08:22</text>
+<text class="t1" x="84" y="199.6" textLength="50.4">ctrl+u</text>
+<text class="t2" x="168" y="199.6" textLength="58.8">half up</text>
+<text class="t1" x="604.8" y="199.6">u</text>
+<text class="t2" x="730.8" y="199.6" textLength="33.6">undo</text>
+<text class="t9" x="8.4" y="216.6" textLength="58.8">EARLIER</text>
+<text class="t1" x="84" y="216.6" textLength="33.6">pgdn</text>
+<text class="t2" x="168" y="216.6" textLength="75.6">page down</text>
+<text class="t1" x="604.8" y="216.6">.</text>
+<text class="t2" x="730.8" y="216.6" textLength="50.4">repeat</text>
+<text class="t9" x="25.2" y="233.6" textLength="42">newsl</text>
+<text class="t1" x="84" y="233.6" textLength="33.6">pgup</text>
+<text class="t2" x="168" y="233.6" textLength="58.8">page up</text>
+<text class="t1" x="604.8" y="233.6">P</text>
+<text class="t2" x="730.8" y="233.6" textLength="126">agent proposals</text>
+<text class="t9" x="1117.2" y="233.6" textLength="50.4">26 Dec</text>
+<text class="t1" x="84" y="250.6" textLength="25.2">0/$</text>
+<text class="t2" x="168" y="250.6" textLength="84">top/bottom</text>
+<text class="t1" x="84" y="267.6" textLength="42">H/M/L</text>
+<text class="t2" x="168" y="267.6" textLength="201.6">screen top/middle/bottom</text>
+<text class="t3" x="604.8" y="267.6" textLength="50.4">READER</text>
+<text class="t1" x="84" y="284.6" textLength="58.8">g + key</text>
+<text class="t2" x="168" y="284.6" textLength="176.4">go to i s d a t ! o z</text>
+<text class="t1" x="604.8" y="284.6" textLength="25.2">J/K</text>
+<text class="t2" x="730.8" y="284.6" textLength="176.4">next/previous message</text>
+<text class="t1" x="604.8" y="301.6">Q</text>
+<text class="t2" x="730.8" y="301.6" textLength="159.6">show/fold the quote</text>
+<text class="t3" x="84" y="318.6" textLength="33.6">OPEN</text>
+<text class="t1" x="604.8" y="318.6">t</text>
+<text class="t2" x="730.8" y="318.6" textLength="50.4">thread</text>
+<text class="t1" x="84" y="335.6" textLength="42">enter</text>
+<text class="t2" x="168" y="335.6" textLength="33.6">read</text>
+<text class="t1" x="604.8" y="335.6">v</text>
+<text class="t2" x="730.8" y="335.6" textLength="42">files</text>
+<text class="t9" x="33.6" y="352.6" textLength="33.6">focu</text>
+<text class="t1" x="84" y="352.6" textLength="42">space</text>
+<text class="t2" x="168" y="352.6" textLength="58.8">preview</text>
+<text class="t1" x="604.8" y="352.6">s</text>
+<text class="t2" x="730.8" y="352.6" textLength="134.4">save attachments</text>
+<text class="t9" x="25.2" y="369.6" textLength="42">Welco</text>
+<text class="t1" x="84" y="369.6">@</text>
+<text class="t2" x="168" y="369.6" textLength="58.8">account</text>
+<text class="t1" x="604.8" y="369.6">L</text>
+<text class="t2" x="730.8" y="369.6" textLength="42">links</text>
+<text class="t9" x="1108.8" y="369.6" textLength="33.6">use,</text>
+<text class="t9" x="25.2" y="386.6" textLength="42">no br</text>
+<text class="t1" x="84" y="386.6">/</text>
+<text class="t2" x="168" y="386.6" textLength="50.4">search</text>
+<text class="t1" x="604.8" y="386.6">U</text>
+<text class="t2" x="730.8" y="386.6" textLength="75.6">full urls</text>
+<text class="t1" x="84" y="403.6">?</text>
+<text class="t2" x="168" y="403.6" textLength="33.6">help</text>
+<text class="t1" x="604.8" y="403.6">B</text>
+<text class="t2" x="730.8" y="403.6" textLength="75.6">safe view</text>
+<text class="t1" x="92.4" y="420.6" textLength="50.4">↓ more</text>
+<text class="t1" x="8.4" y="437.6" textLength="25.2">j/k</text>
+<text class="t2" x="42" y="437.6" textLength="50.4">scroll</text>
+<text class="t1" x="117.6" y="437.6" textLength="25.2">esc</text>
+<text class="t2" x="151.2" y="437.6" textLength="42">close</text>
+<text class="t2" x="1024.8" y="437.6" textLength="142.8">Command cancelled</text>
+</g>
+<rect class="key" x="20" y="515" width="26.4" height="24" rx="5"/><text class="kt" x="33.2" y="531.5" text-anchor="middle">?</text><text class="cap" x="58.4" y="532">every key, one ? away</text>
+</g>
+</svg>

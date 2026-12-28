@@ -37,6 +37,7 @@ type PromptCompletionRequest struct {
 type AISettings struct {
 	DefaultComposeTemplate string
 	DefaultReplyTemplate   string
+	DefaultDigestTemplate  string
 	Providers              map[string]AIProviderSettings
 	Templates              map[string]AITemplate
 }

@@ -32,6 +32,7 @@ func TestBuildListCriteriaInboxDefaults(t *testing.T) {
 	assert.False(t, *criteria.IsDeleted)
 	assert.Equal(t, 25, criteria.Limit)
 	assert.Equal(t, 10, criteria.Offset)
+	assert.True(t, criteria.PinnedFirst, "the snapshot lists pinned mail first, as the TUI does")
 }
 
 func TestBuildListCriteriaRejectsUnknownMailbox(t *testing.T) {

@@ -11,35 +11,37 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kriuchkov/postero/internal/core/models"
+	"github.com/kriuchkov/postero/pkg/maildoc"
 )
 
-// TestSelectedCardIsContiguousInList guards the regression where the highlighted
-// card's full-width background made the list's outer Width() re-wrap each row,
-// inserting a blank filled line between rows (segmented accent bar, patchy fill).
+// TestSelectedCardIsContiguousInList guards the regression where the
+// highlighted row's full-width background made the list re-wrap each row,
+// inserting blank filled lines (a segmented accent bar, a patchy fill). The
+// selection is now exactly one ▌ row, as wide as the list.
 func TestSelectedCardIsContiguousInList(t *testing.T) {
 	m := testModel()
 	base := time.Date(2026, 8, 3, 14, 23, 0, 0, time.UTC)
 	m.messages = []*models.Message{
-		{ID: "m1", From: "Энергосбыт <billing@example.com>", Subject: "Электронный счёт за июль", Body: "Счёт", Date: base, IsRead: true},
+		{ID: "m1", From: "Коммуналка <billing@example.com>", Subject: "Тестовая квитанция, март", Body: "Счёт", Date: base, IsRead: true},
 		{ID: "m2", From: "someone@example.com", Subject: "Second", Body: "body", Date: base, IsRead: false},
 	}
 	m.allMessages = append([]*models.Message{}, m.messages...)
 	m.state = stateList
 	m.listCursor = 0
 
-	list := renderList(m, 44, 20)
-	lines := strings.Split(ansi.Strip(list), "\n")
-
-	borderRows := make([]int, 0, 4)
-	for i, line := range lines {
-		if strings.Contains(line, "▌") {
-			borderRows = append(borderRows, i)
+	for _, width := range []int{44, 80, 120} {
+		lines := strings.Split(ansi.Strip(renderList(m, width, 20)), "\n")
+		var barRows []int
+		for i, line := range lines {
+			if strings.Contains(line, "▌") {
+				barRows = append(barRows, i)
+			}
 		}
-	}
-	require.GreaterOrEqual(t, len(borderRows), 3, "the selected card must render its accent border on every row")
-	for k := 1; k < len(borderRows); k++ {
-		assert.Equalf(t, borderRows[k-1]+1, borderRows[k],
-			"accent border rows must be contiguous (no blank gap row between card rows): %v", borderRows)
+		require.Lenf(t, barRows, 1, "w=%d: one ▌ row", width)
+		row := lines[barRows[0]]
+		assert.Equalf(t, width, lipgloss.Width(row), "w=%d: the row spans the list", width)
+		assert.Containsf(t, row, "Коммуналка", "w=%d", width)
+		assert.Containsf(t, lines[barRows[0]+1], "someone@exa", "w=%d: the next message follows directly", width)
 	}
 }
 
@@ -57,8 +59,8 @@ func TestReaderWrapsLongProse(t *testing.T) {
 	m.listCursor = 0
 	m.syncContentViewport(true)
 
-	_, _, contentWidth := paneWidths(m, m.width)
-	_, bodyWidth, _ := contentViewportLayout(m, contentWidth, m.height)
+	bodyWidth, _ := readerBodyWidth(m)
+	require.Equal(t, readerTextMax, bodyWidth, "R's text column stops at 100 cells on a wide screen")
 
 	lines := strings.Split(m.wrappedMessageBody(bodyWidth), "\n")
 	require.Greater(t, len(lines), 1, "long prose must wrap onto multiple lines")
@@ -88,19 +90,19 @@ func TestReaderCollapsesLongURL(t *testing.T) {
 // TestReaderMarkdownLinkShowsAnchorText guards that a Markdown link collapses to
 // its anchor text (not the raw URL), still targeting the full URL.
 func TestReaderMarkdownLinkShowsAnchorText(t *testing.T) {
-	url := "https://pay.example.com/printServ?anstype=print&params=" + strings.Repeat("B", 60)
-	out := wrapReaderBody("[Оплатить]("+url+")", 60, false)
+	url := "https://pay.example.com/receipts/view?format=pdf&data=" + strings.Repeat("B", 60)
+	out := renderHTMLBody(`<a href="`+url+`">Оплатить</a>`, 60, false)
 
 	visible := ansi.Strip(out)
 	assert.Contains(t, visible, "Оплатить", "the anchor text must be shown")
-	assert.NotContains(t, visible, "printServ", "the raw URL must be hidden from the visible text")
+	assert.NotContains(t, visible, "receipts/view", "the raw URL must be hidden from the visible text")
 	assert.Contains(t, out, ";"+url+"\x07", "the anchor must target the full URL")
 }
 
 // TestReaderKeepsShortURLVisible guards that a short URL is not needlessly
 // collapsed — it stays readable in full.
 func TestReaderKeepsShortURLVisible(t *testing.T) {
-	url := "https://mos.ru/pay"
+	url := "https://a.example/x"
 	out := wrapReaderBody("Open "+url, 60, false)
 	assert.Contains(t, ansi.Strip(out), url, "a short URL should stay visible in full")
 }
@@ -108,7 +110,7 @@ func TestReaderKeepsShortURLVisible(t *testing.T) {
 // TestReaderRendersBoldAndItalic guards that Markdown emphasis becomes ANSI
 // bold/italic and the "**"/"*" markers are dropped from the visible text.
 func TestReaderRendersBoldAndItalic(t *testing.T) {
-	out := wrapReaderBody("A **bold word** and *italic* here", 80, false)
+	out := renderHTMLBody("A <b>bold word</b> and <i>italic</i> here", 80, false)
 
 	assert.Contains(t, out, "\x1b[1m", "bold must be emitted as ANSI bold")
 	assert.Contains(t, out, "\x1b[3m", "italic must be emitted as ANSI italic")
@@ -129,7 +131,7 @@ func TestReaderBoldSurvivesWrapping(t *testing.T) {
 	m.state = stateContent
 	m.messages = []*models.Message{{
 		ID: "b", From: "S <s@x.com>", Subject: "T",
-		Body: "**" + strings.Repeat("слово ", 30) + "**", Date: time.Now(),
+		HTML: "<b>" + strings.Repeat("слово ", 30) + "</b>", Date: time.Now(),
 	}}
 	m.listCursor = 0
 	m.syncContentViewport(true)
@@ -175,8 +177,8 @@ func TestToggleURLsKeyRevealsAndHidesInReader(t *testing.T) {
 	m.listCursor = 0
 	m.syncContentViewport(true)
 
-	_, _, contentWidth := paneWidths(m, m.width)
-	_, bodyWidth, _ := contentViewportLayout(m, contentWidth, m.height)
+	bodyWidth, _ := readerBodyWidth(m)
+	require.Equal(t, readerTextMax, bodyWidth, "R's text column stops at 100 cells on a wide screen")
 
 	collapsed := ansi.Strip(m.wrappedMessageBody(bodyWidth))
 	require.NotContains(t, collapsed, strings.Repeat("A", 30), "URLs start collapsed")
@@ -188,4 +190,127 @@ func TestToggleURLsKeyRevealsAndHidesInReader(t *testing.T) {
 
 	m = updateModel(t, m, keyRune('U'))
 	assert.False(t, m.expandURLs, "U again collapses URLs")
+}
+
+// TestReaderListsLinksAsFootnotes guards the footnote rendering: a Markdown link
+// keeps its text inline with a number, the numbered list under the body shows
+// where each link really goes, and repeated links share one number.
+func TestReaderListsLinksAsFootnotes(t *testing.T) {
+	body := `Read the <a href="https://clicks.tracker.example/c/1?x=` + strings.Repeat("A", 60) + `">Условия использования</a>` +
+		` and <a href="https://promo.example/services">Сервисы</a>, again <a href="https://promo.example/services">Сервисы</a>.`
+	out := renderHTMLBody(body, 100, false)
+	visible := ansi.Strip(out)
+
+	assert.Contains(t, visible, "Условия использования [1]")
+	assert.Contains(t, visible, "again Сервисы [2].", "a repeated link reuses its number")
+	assert.NotContains(t, visible, "[3]")
+	assert.Contains(t, visible, "Links ─")
+	assert.Contains(t, visible, "[1] Условия использования → clicks.tracker.example")
+	assert.Contains(t, visible, "[2] Сервисы → promo.example")
+	assert.NotContains(t, visible, strings.Repeat("A", 20), "the list shows the host, not the query")
+	assert.NotContains(t, visible, "(!)")
+
+	expanded := strings.ReplaceAll(ansi.Strip(renderHTMLBody(body, 100, true)), "\n", "")
+	assert.Contains(t, expanded, "→ https://promo.example/services", "expanded mode lists full URLs")
+}
+
+// TestReaderFlagsLinkTextNamingAnotherSite guards the phishing check: link text
+// that is itself a domain must match the host the link opens (or a parent of it).
+func TestReaderFlagsLinkTextNamingAnotherSite(t *testing.T) {
+	cases := []struct {
+		label, url string
+		flagged    bool
+	}{
+		{"promo.example", "https://clicks.tracker.example/c/1", true},
+		{"https://bank.com/login", "https://bank.com.evil.example/login", true},
+		{"раураl.com", "https://paypal.com/", true}, // Cyrillic look-alike text
+		{"<b>yandex.ru</b>", "https://evil.example/", true},
+		{"yandex.ru", "https://mail.yandex.ru/inbox", false},
+		{"www.example.com", "https://example.com/", false},
+		{"promo.example.", "https://promo.example/", false},
+		{"Подробнее на site.ru", "https://track.example/", false}, // prose, not a claim
+		{"report.pdf", "https://cdn.example/files/1", false},      // a file name
+		{"Открыть", "https://track.example/", false},
+	}
+	for _, tc := range cases {
+		out := ansi.Strip(renderHTMLBody(`<a href="`+tc.url+`">`+tc.label+`</a>`, 200, false))
+		if tc.flagged {
+			assert.Containsf(t, out, "[1 !]", "%q → %s must be flagged inline", tc.label, tc.url)
+			assert.Containsf(t, out, "(!) text names another site", "%q → %s must be flagged in the list", tc.label, tc.url)
+		} else {
+			assert.NotContainsf(t, out, "(!)", "%q → %s must not be flagged", tc.label, tc.url)
+		}
+	}
+}
+
+// TestReaderFlagsNonLatinHost guards that a target host spelled with non-Latin
+// letters is called out in the link list.
+func TestReaderFlagsNonLatinHost(t *testing.T) {
+	out := ansi.Strip(renderHTMLBody(`<a href="https://раураl.com/login">Войти</a>`, 200, false))
+	assert.Contains(t, out, "(!) non-Latin letters in address")
+}
+
+// TestReaderRendersHeadings guards that a heading is shown bold, with no "#"
+// markers, and that a "#" in plain text is left alone.
+func TestReaderRendersHeadings(t *testing.T) {
+	out := renderHTMLBody("<p>intro</p><h4>Что в программе</h4><p>body #1 stays</p>", 80, false)
+	assert.Contains(t, out, "\x1b[1mЧто в программе\x1b[22m")
+	assert.Equal(t, "intro\n\nЧто в программе\n\nbody #1 stays", ansi.Strip(out), "paragraph and heading margins become blank lines")
+}
+
+// TestReaderShowsListsOneItemToALine guards that the margins a mail puts
+// between list items — paragraphs, a list per item, blank lines in plain text —
+// do not reach the reader, while the gap above and below the list stays.
+func TestReaderShowsListsOneItemToALine(t *testing.T) {
+	out := renderHTMLBody(`<p>Возьмите с собой:</p><p>— палатку</p><p>— спальник</p><p>Подробнее на сайте.</p>`, 80, false)
+	assert.Equal(t, "Возьмите с собой:\n\n— палатку\n— спальник\n\nПодробнее на сайте.", ansi.Strip(out))
+
+	out = renderHTMLBody(`<h3>Особенности</h3><ul><li>Длина маршрута</li></ul><ul><li>Привал у реки</li></ul>`, 80, false)
+	assert.Equal(t, "Особенности\n\n• Длина маршрута\n• Привал у реки", ansi.Strip(out))
+
+	out = wrapReaderBody("Программа:\n\n• лекции\n\n• практика", 80, false)
+	assert.Equal(t, "Программа:\n\n• лекции\n• практика", ansi.Strip(out))
+}
+
+func renderHTMLBody(body string, width int, expand bool) string {
+	return renderReaderDocument(maildoc.FromHTML(body), width, expand, readerOpts{}).text
+}
+
+// TestReaderShowsPlainTextMarkupLiterally guards against sender text posing as
+// markup: in a plain-text body "[bank.com](https://evil)" is not a link labelled
+// "bank.com", and "**" does not turn bold.
+func TestReaderShowsPlainTextMarkupLiterally(t *testing.T) {
+	out := wrapReaderBody("[bank.com](https://evil.example/login) and **not bold**", 200, false)
+	visible := ansi.Strip(out)
+	assert.Contains(t, visible, "[bank.com](https://evil.example/login) and **not bold**")
+	assert.NotContains(t, out, "\x1b[1m", "plain text must not turn bold")
+	assert.NotContains(t, visible, "Links", "a URL written out in text needs no footnote")
+}
+
+// TestReaderStripsControlCharactersFromLinkTargets guards the OSC 8 hyperlink
+// against a target that tries to close it early and inject its own escapes.
+func TestReaderStripsControlCharactersFromLinkTargets(t *testing.T) {
+	out := renderHTMLBody(`<a href="https://ok.example/&#27;]8;;&#7;&#27;]52;c;cHduZWQ=&#7;">x</a>`, 80, false)
+	assert.NotContains(t, out, "\x1b]52", "no clipboard-write escape may survive")
+	assert.Equal(t, 2*2, strings.Count(out, "\x1b]8;"), "only the link's own open/close sequences (inline and in the list)")
+}
+
+// The helpers below lay a body out the way the reader did before R had its
+// own layout (layOutReaderBody); only the wrap tests use them.
+
+// wrapReaderBody lays out a plain-text body for the reader. Plain text is never
+// read as markup: a "**" or "[text](url)" in it stays literal.
+func wrapReaderBody(text string, width int, expand bool) string {
+	return renderReaderDocument(maildoc.FromText(text), width, expand, readerOpts{}).text
+}
+
+// wrappedMessageBody returns the selected message body laid out for width. It
+// serves the cache populated by syncContentViewport when it still matches, so
+// View() (every keystroke/tick) does not re-render a large body each frame.
+func (m Model) wrappedMessageBody(width int) string {
+	if width > 0 && width == m.wrappedBodyWidth && m.wrappedBodyExpand == m.expandURLs &&
+		m.currentMessageID() == m.renderedBodyID {
+		return m.wrappedBody
+	}
+	return renderReaderDocument(m.currentMessageDocument(), width, m.expandURLs, readerOpts{}).text
 }

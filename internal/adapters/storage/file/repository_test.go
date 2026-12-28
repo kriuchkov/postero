@@ -95,3 +95,55 @@ func TestRepositoryMutationsAndDelete(t *testing.T) {
 	_, err = repo.GetByID(ctx, message.ID)
 	require.ErrorIs(t, err, coreerrors.ErrMessageNotFound)
 }
+
+func TestSearchFillsAttachmentSummary(t *testing.T) {
+	repo, err := NewRepository(t.TempDir())
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	require.NoError(t, repo.Save(ctx, &models.Message{
+		ID:     "with-file",
+		Labels: []string{"inbox"},
+		Attachments: []*models.Attachment{
+			{Filename: "invoice.pdf", MimeType: "application/pdf", Size: 1024, Data: []byte("pdf")},
+		},
+	}))
+	require.NoError(t, repo.Save(ctx, &models.Message{ID: "plain", Labels: []string{"inbox"}}))
+
+	found, err := repo.Search(ctx, models.SearchCriteria{Labels: []string{"inbox"}})
+	require.NoError(t, err)
+	require.Len(t, found, 2)
+	byID := map[string]*models.Message{found[0].ID: found[0], found[1].ID: found[1]}
+	assert.Equal(t, []models.AttachmentInfo{{Filename: "invoice.pdf", Size: 1024, MimeType: "application/pdf"}},
+		byID["with-file"].AttachmentSummary)
+	assert.Nil(t, byID["plain"].AttachmentSummary)
+
+	// The summary is never written to disk.
+	stored, err := repo.GetByID(ctx, "with-file")
+	require.NoError(t, err)
+	assert.Nil(t, stored.AttachmentSummary)
+}
+
+func TestSearchListsPinnedFirstWhenAsked(t *testing.T) {
+	repoAny, err := NewRepository(t.TempDir())
+	require.NoError(t, err)
+	repo := repoAny.(*Repository)
+	ctx := context.Background()
+	day := time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)
+	for i, id := range []string{"new", "mid", "old"} {
+		require.NoError(t, repo.Save(ctx, &models.Message{ID: id, Date: day.AddDate(0, 0, -i), IsPinned: id == "old"}))
+	}
+
+	ids := func(criteria models.SearchCriteria) []string {
+		messages, err := repo.Search(ctx, criteria)
+		require.NoError(t, err)
+		out := make([]string, 0, len(messages))
+		for _, msg := range messages {
+			out = append(out, msg.ID)
+		}
+		return out
+	}
+	assert.Equal(t, []string{"new", "mid", "old"}, ids(models.SearchCriteria{}))
+	assert.Equal(t, []string{"old", "new", "mid"}, ids(models.SearchCriteria{PinnedFirst: true}))
+	assert.Equal(t, []string{"new"}, ids(models.SearchCriteria{PinnedFirst: true, Limit: 1, Offset: 1}))
+}
