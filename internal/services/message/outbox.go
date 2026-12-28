@@ -18,6 +18,10 @@ func (s *Service) QueueMessage(ctx context.Context, id string, sendAt time.Time)
 	if msg == nil {
 		return nil, coreerrors.MessageNotFound(id)
 	}
+	// Refused here, not by the SMTP server minutes later from the outbox.
+	if err := checkSendable(msg); err != nil {
+		return nil, err
+	}
 	if msg.Meta.MessageID == "" {
 		msg.Meta.MessageID = models.GenerateMessageID(msg.From, msg.ID)
 	}

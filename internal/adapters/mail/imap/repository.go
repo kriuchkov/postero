@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	// Register decoders for legacy charsets (koi8-r, windows-1251, …) so
 	// encoded-word headers and message bodies from Russian senders decode
@@ -31,11 +32,24 @@ import (
 type Repository struct {
 	client    *imapclient.Client
 	connected bool
+	// timeout bounds the dial, the greeting and each short command (login,
+	// trash move, logout), so a server that stops answering is an error and
+	// not a wait without end. Fetching mail and IDLE take as long as they take.
+	timeout time.Duration
 }
+
+// commandTimeout is Repository.timeout outside tests.
+const commandTimeout = 30 * time.Second
 
 // NewRepository creates a new IMAP repository
 func NewRepository() ports.IMAPRepository {
-	return &Repository{}
+	return &Repository{timeout: commandTimeout}
+}
+
+// limited bounds the commands client runs until the returned func is called.
+func (r *Repository) limited(client *imapclient.Client) func() {
+	client.Timeout = r.timeout
+	return func() { client.Timeout = 0 }
 }
 
 type xoauth2Client struct {
@@ -58,13 +72,14 @@ func (a *xoauth2Client) Next(_ []byte) ([]byte, error) {
 func (r *Repository) Connect(ctx context.Context, host string, port int, username, password string, authType string, useTLS bool) error {
 	_ = ctx
 	address := net.JoinHostPort(host, strconv.Itoa(port))
+	dialer := &net.Dialer{Timeout: r.timeout}
 
 	var (
 		client *imapclient.Client
 		err    error
 	)
 	if useTLS {
-		client, err = imapclient.DialTLS(address, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
+		client, err = imapclient.DialWithDialerTLS(dialer, address, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
 	} else {
 		// Without TLS the LOGIN/XOAUTH2 credentials and all fetched mail travel in
 		// cleartext. Only permit that for loopback hosts (local testing); refuse
@@ -75,11 +90,12 @@ func (r *Repository) Connect(ctx context.Context, host string, port int, usernam
 				host,
 			)
 		}
-		client, err = imapclient.Dial(address)
+		client, err = imapclient.DialWithDialer(dialer, address)
 	}
 	if err != nil {
 		return coreerrors.ConnectionFailed(address, dialCause(err))
 	}
+	defer r.limited(client)()
 
 	if authType == "oauth2" {
 		if err := client.Authenticate(&xoauth2Client{username: username, token: password}); err != nil {
@@ -134,6 +150,7 @@ func isLoopbackHost(host string) bool {
 func (r *Repository) Disconnect(ctx context.Context) error {
 	_ = ctx
 	if r.client != nil {
+		defer r.limited(r.client)()
 		if err := r.client.Logout(); err != nil {
 			return err
 		}
@@ -222,6 +239,7 @@ func (r *Repository) MoveToTrash(ctx context.Context, mailbox string, uid uint32
 	if uid == 0 {
 		return "", errors.New("message has no imap uid")
 	}
+	defer r.limited(r.client)()
 
 	trash, err := r.findTrashMailbox(mailbox)
 	if err != nil {

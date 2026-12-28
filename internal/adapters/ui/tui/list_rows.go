@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/kriuchkov/postero/internal/core/models"
+	"github.com/kriuchkov/postero/pkg/format"
 )
 
 // The list in B is a flat sequence of one-row display rows: a section header
@@ -259,6 +260,82 @@ func senderDisplay(msg *models.Message) string {
 	return sender
 }
 
+// ownMailFolder reports Sent, Drafts and Outbox, the folders of mail the
+// user writes: their rows name who it goes to, under a `to` column.
+func ownMailFolder(m Model) bool {
+	if strings.TrimSpace(m.activeTagID) != "" {
+		return false
+	}
+	switch m.currentFolder() {
+	case "Sent", "Drafts", "Outbox":
+		return true
+	}
+	return false
+}
+
+// writtenByUser reports mail the user wrote: a draft, a queued or a sent
+// message.
+func writtenByUser(msg *models.Message) bool {
+	return msg.IsDraft || models.HasLabel(msg.Labels, "sent") || models.HasLabel(msg.Labels, models.OutboxLabel)
+}
+
+// recipientLabels are who a message goes to (to, cc, then bcc), once each,
+// as personLabel names them. The user's own addresses count only for mail
+// sent to nobody else (`me`).
+func (m Model) recipientLabels(msg *models.Message) []string {
+	own := m.ownAddresses()
+	var labels []string
+	seen := map[string]bool{}
+	toSelf := false
+	for _, list := range [][]string{msg.To, msg.Cc, msg.Bcc} {
+		for _, address := range list {
+			if strings.TrimSpace(address) == "" {
+				continue
+			}
+			if own[strings.ToLower(format.ExtractEmail(address))] {
+				toSelf = true
+				continue
+			}
+			if label := personLabel(own, address); label != "" && !seen[label] {
+				seen[label] = true
+				labels = append(labels, label)
+			}
+		}
+	}
+	if len(labels) == 0 && toSelf {
+		return []string{"me"}
+	}
+	return labels
+}
+
+// personCell is a row's person column, at most width cells: the sender, or
+// for mail the user wrote who it goes to, the first recipient and how many
+// more (`Ivan Petrov +2`). Outside Sent, Drafts and Outbox an arrow says the
+// name is a recipient (`→ Ivan`).
+func personCell(m Model, msg *models.Message, width int) string {
+	folder := ownMailFolder(m)
+	if !folder && !writtenByUser(msg) {
+		return truncateText(senderDisplay(msg), width)
+	}
+	prefix := ""
+	if !folder {
+		prefix = glyphArrow + " "
+	}
+	labels := m.recipientLabels(msg)
+	if len(labels) == 0 {
+		return truncateText(prefix+"(no recipient)", width)
+	}
+	more := ""
+	if len(labels) > 1 {
+		more = " +" + strconv.Itoa(len(labels)-1)
+	}
+	room := width - lipgloss.Width(prefix) - lipgloss.Width(more)
+	if room < 4 {
+		return truncateText(prefix+labels[0]+more, width)
+	}
+	return prefix + truncateText(labels[0], room) + more
+}
+
 // listDate is a row's date (D22): `15:04` today and yesterday, `02 Jan`
 // earlier this year, `Jan'06` for other years (`2006` below 100 columns).
 // No form is wider than 6 cells: the date column is 8 cells with its last
@@ -502,7 +579,7 @@ func renderMessageRow(m Model, msg *models.Message, c rowCols, mode listCursorMo
 	pad(rowLead)
 
 	col := rowLead
-	paint(truncateText(senderDisplay(msg), c.from-1), p.Text, unread)
+	paint(personCell(m, msg, c.from-1), p.Text, unread)
 	col += c.from
 	pad(col)
 
@@ -543,7 +620,11 @@ func renderSectionRow(m Model, label string, width int) string {
 func renderColumnHeader(m Model, c rowCols) string {
 	var sb strings.Builder
 	sb.WriteString(strings.Repeat(" ", rowLead))
-	sb.WriteString(padCells("from", c.from))
+	person := "from"
+	if ownMailFolder(m) {
+		person = "to"
+	}
+	sb.WriteString(padCells(person, c.from))
 	sb.WriteString(padCells("subject", c.subject))
 	if c.files > 0 {
 		sb.WriteString(padCells("  files", c.files))

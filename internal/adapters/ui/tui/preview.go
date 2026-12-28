@@ -275,9 +275,9 @@ func (m *Model) handlePreviewKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 	case msg.Type == tea.KeyDown:
 		m.scrollPreview(1)
 		return true, nil
-	case matchesUp(msg, m.keys.Up):
+	case matchesUp(msg, m.keys.Up), keyMatches(msg, m.keys.PrevMessage):
 		return true, m.previewStep(-1)
-	case matchesDown(msg, m.keys.Down):
+	case matchesDown(msg, m.keys.Down), keyMatches(msg, m.keys.NextMessage):
 		return true, m.previewStep(1)
 	case keyMatches(msg, m.keys.Enter):
 		// The list's enter opens R (or edits a draft) and marks it read.
@@ -352,7 +352,7 @@ func (m Model) previewPassesThrough(msg tea.KeyMsg) bool {
 	for _, binding := range []key.Binding{
 		m.keys.Archive, m.keys.Delete, m.keys.Spam, m.keys.Snooze, m.keys.Files,
 		m.keys.Download, m.keys.SafeView, m.keys.Decrypt, m.keys.Unsub, m.keys.Invite,
-		m.keys.MarkRead, m.keys.Pin, m.keys.Undo, m.keys.Agent, m.keys.Refresh, m.keys.Quit,
+		m.keys.MarkRead, m.keys.Star, m.keys.Pin, m.keys.Undo, m.keys.Agent, m.keys.Refresh, m.keys.Quit,
 	} {
 		if keyMatches(msg, binding) {
 			return true

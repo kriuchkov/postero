@@ -33,8 +33,19 @@ type MessageMeta struct {
 	SendAttempts int       `json:"send_attempts,omitempty"`
 	SendError    string    `json:"send_error,omitempty"`
 	// TrashPending marks a message trashed here whose move to the server's
-	// trash failed; the next sync of its account moves it.
+	// trash has not happened yet (it runs, or it failed); the next sync of its
+	// account moves it.
 	TrashPending bool `json:"trash_pending,omitempty"`
+	// ServerFlags is what the server said of the read and starred flags at
+	// the last fetch, so a sync tells a change made here (kept) from one
+	// made on another client since (taken). Nil for mail never fetched.
+	ServerFlags *ServerFlags `json:"server_flags,omitempty"`
+}
+
+// ServerFlags are the flags a server reported for a message.
+type ServerFlags struct {
+	Seen    bool `json:"seen"`
+	Flagged bool `json:"flagged"`
 }
 
 // Clone returns a deep copy.
@@ -58,6 +69,10 @@ func (m MessageMeta) Clone() MessageMeta {
 	if m.Crypto != nil {
 		crypto := *m.Crypto
 		clone.Crypto = &crypto
+	}
+	if m.ServerFlags != nil {
+		flags := *m.ServerFlags
+		clone.ServerFlags = &flags
 	}
 	return clone
 }

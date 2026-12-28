@@ -156,40 +156,47 @@ type Model struct {
 	// last failure. aiShownRequest is the request the block showed before
 	// the one running, put back when that one is cancelled. aiPromptReplyAll
 	// and aiTemplate are how the reply is asked for.
-	aiBlock           aiBlockState
-	aiInstruction     string
-	aiShownRequest    string
-	aiInserted        string
-	aiInsertedFrom    string
-	aiError           string
-	aiTemplate        string
-	aiPromptReplyAll  bool
-	aiPromptInput     textinput.Model
-	commandActive     bool
-	commandDraft      string
-	commandHistory    []string
-	commandHistoryIx  int
-	searchActive      bool
-	searchQuery       string
-	searchDebouncing  bool
-	searchToken       int
-	pendingUndo       *undoState
-	undoToken         int
-	contentViewport   viewport.Model
-	contentMessageID  string
-	renderedDoc       *maildoc.Document // cached parsed body for renderedBodyID
-	renderedBodyID    string            // message ID the cached body belongs to
-	wrappedBody       string            // renderedDoc laid out for wrappedBodyWidth
-	readerLinks       []readerLink      // the links in wrappedBody, for the link panel
-	wrappedBodyWidth  int               // viewport width the wrapped body was built for
-	wrappedBodyExpand bool              // whether the cached wrap used expanded (full) URLs
-	expandURLs        bool              // reader shows full URLs instead of collapsed labels
-	threadView        bool              // the reader shows the whole conversation
-	choice            *choicePrompt     // an open one-key prompt
-	pendingSend       *pendingSend      // a sent message still inside its undo window
-	sendToken         int               // identifies the latest pendingSend
-	outboxFlushing    bool              // an outbox pass is running
-	knownAddresses    []string          // recipient completions for this compose session
+	aiBlock          aiBlockState
+	aiInstruction    string
+	aiShownRequest   string
+	aiInserted       string
+	aiInsertedFrom   string
+	aiError          string
+	aiTemplate       string
+	aiPromptReplyAll bool
+	aiPromptInput    textinput.Model
+	commandActive    bool
+	commandDraft     string
+	commandHistory   []string
+	commandHistoryIx int
+	searchActive     bool
+	searchQuery      string
+	searchDebouncing bool
+	searchToken      int
+	pendingUndo      *undoState
+	undoToken        int
+	contentViewport  viewport.Model
+	contentMessageID string
+	docs             *docCache         // the messages parsed last
+	renderedDoc      *maildoc.Document // cached parsed body for renderedBodyID
+	renderedBodyID   string            // message ID the cached body belongs to
+	// quoteShownFor is the message whose quoted tail Q has shown in R;
+	// readerQuoteLines is how many lines that tail takes in the last layout
+	// (0 when the message ends in no quote).
+	quoteShownFor     string
+	readerQuoteLines  int
+	wrappedBody       string           // renderedDoc laid out for wrappedBodyWidth
+	readerLinks       []readerLink     // the links in wrappedBody, for the link panel
+	wrappedBodyWidth  int              // viewport width the wrapped body was built for
+	wrappedBodyExpand bool             // whether the cached wrap used expanded (full) URLs
+	expandURLs        bool             // reader shows full URLs instead of collapsed labels
+	threadView        bool             // the reader shows the whole conversation
+	choice            *choicePrompt    // an open one-key prompt
+	pendingSend       *pendingSend     // a sent message still inside its undo window
+	sendToken         int              // identifies the latest pendingSend
+	outboxFlushing    bool             // an outbox pass is running
+	knownAddresses    []string         // recipient completions for this compose session
+	attachCompletion  attachCompletion // where tab on :attach PATH is
 	// Attachment panel (v) and a text attachment shown in the reader.
 	attachmentPanelActive bool
 	attachmentCursor      int
@@ -354,6 +361,7 @@ func newModel(deps Dependencies) Model {
 		searchToken:      0,
 		contentViewport:  viewport.New(0, 0),
 		contentMessageID: "",
+		docs:             &docCache{},
 		pendingMotion:    "",
 		pendingCount:     "",
 		lastAction:       repeatableActionNone,

@@ -51,7 +51,8 @@ func (m Model) handleDecrypted(msg decryptedMsg) Model {
 			notice += " (!) Signature: " + status.SignatureError + "."
 		}
 	}
-	body := m.getFilteredDocument(msg.message)
+	// Parsed past the document cache: the plaintext goes with the preview.
+	body, _ := m.parseDocument(msg.message)
 	doc := &maildoc.Document{Stats: body.Stats, Blocks: append([]maildoc.Block{{
 		Kind:    maildoc.BlockParagraph,
 		Inlines: []maildoc.Inline{{Kind: maildoc.InlineText, Text: notice, Style: maildoc.Muted}},

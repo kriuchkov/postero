@@ -128,7 +128,8 @@ func panelKeyItems(m Model) []keyItem {
 // readerKeyItems are R's keys, in the board's order (spec-rw §1.8, D33).
 func readerKeyItems(m Model) []keyItem {
 	return []keyItem{
-		{key: "j/k", action: "scroll"}, {key: "t", action: "thread"}, boundKey(m.keys.Reply, "r", "reply"),
+		{key: "j/k", action: "scroll"}, {key: "J/K", action: "next"}, {key: "t", action: "thread"},
+		boundKey(m.keys.Reply, "r", "reply"),
 		{key: "R", action: "all"}, boundKey(m.keys.Forward, "f", "forward"), {key: "A", action: "ai reply"},
 		{key: "L", action: "links"}, {key: "v", action: "files"}, {key: "B", action: "safe view"},
 		{key: "D", action: "decrypt"}, {key: "a", action: "archive"}, {key: "z", action: "snooze"}, pinKey(m),
@@ -146,7 +147,7 @@ func pinKey(m Model) keyItem {
 
 // readerKeyDropOrder is the order R's key line drops keys in when it does
 // not fit (spec-rw §1.8); `esc back` never goes.
-var readerKeyDropOrder = []string{"p", "z", "a", "D", "B", "R", "f", "v", "L", "t", "A", "r", "j/k"}
+var readerKeyDropOrder = []string{"p", "z", "a", "D", "B", "R", "f", "v", "L", "t", "A", "J/K", "r", "j/k"}
 
 // renderReaderKeyLine is R's key line: the keys on the left, then the status
 // and `esc back` at the right end, 3 cells apart. Keys go in

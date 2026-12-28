@@ -40,9 +40,10 @@ func renderFocusBox(m Model, w, rows int) string {
 	for len(body) < rows-2 {
 		body = append(body, "")
 	}
-	// The faint frame with a 1-column margin outside on both sides.
+	// The frame is in the accent of the selection bar, which it belongs to,
+	// with a 1-column margin outside on both sides.
 	frame := roundedFrame(body[:rows-2], bw, frameStyle{
-		color: m.styles.Palette.Faint, title: renderParts(fitTitle(m, msg, bw-6)), pad: 1,
+		color: m.styles.Palette.Highlight, title: renderParts(fitTitle(m, msg, bw-6)), pad: 1,
 	})
 	lines := strings.Split(frame, "\n")
 	for i, line := range lines {

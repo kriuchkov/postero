@@ -299,10 +299,18 @@ func (m Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case keyMatches(msg, m.keys.Preview) && !m.userBound(msg):
 			m.clearPendingCount()
-			if m.state == stateList {
+			switch m.state {
+			case stateList:
 				m.openPreview()
+			case stateContent:
+				return m, m.readerPageDown()
+			case stateCompose, stateSetup:
 			}
 			return m, nil
+		case m.state == stateContent && keyMatches(msg, m.keys.NextMessage):
+			return m, m.readerStep(m.consumeCount())
+		case m.state == stateContent && keyMatches(msg, m.keys.PrevMessage):
+			return m, m.readerStep(-m.consumeCount())
 		case keyMatches(msg, m.keys.Agent):
 			m.clearPendingCount()
 			return m.openAgentPanel()
@@ -332,17 +340,10 @@ func (m Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case keyMatches(msg, m.keys.MarkRead):
 			m.clearPendingCount()
-			if len(m.messages) == 0 || m.listCursor < 0 || m.listCursor >= len(m.messages) {
-				return m, nil
-			}
-			selected := m.messages[m.listCursor]
-			if selected == nil {
-				return m, nil
-			}
-			m.markSelectedMessageRead(context.Background())
-			m.setOK("Message marked as read")
-			m.prepareFreshMessageFetch()
-			return m, m.fetchMessagesForID(selected.ID)
+			return m, m.toggleRead()
+		case keyMatches(msg, m.keys.Star):
+			m.clearPendingCount()
+			return m, m.toggleStar()
 		case keyMatches(msg, m.keys.Pin):
 			m.clearPendingCount()
 			return m, m.togglePin()
@@ -563,6 +564,12 @@ func (m Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.setStatus(statusThreadOff)
 			}
 			return m, nil
+		case keyMatches(msg, m.keys.Quote):
+			m.clearPendingCount()
+			if m.state == stateContent {
+				m.toggleQuote()
+			}
+			return m, nil
 		case keyMatches(msg, m.keys.Links):
 			m.clearPendingCount()
 			if m.state == stateContent || m.previewOpen {
@@ -594,12 +601,28 @@ func (m Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case matchesForward(msg, m.keys.Forward):
 			m.clearPendingCount()
 			if selected, ok := m.selectedMessage(); ok {
-				draft := compose.BuildForward(&selected, nil, "")
-				m.enterComposeState(&models.Message{AccountID: selected.AccountID, From: m.senderForAccount(selected.AccountID), ThreadID: draft.ThreadID, Subject: draft.Subject, To: draft.To, Body: draft.Body}, focusTo)
+				// A forward carries the message's files, so their data loads.
+				source, loaded := m.withAttachmentData(selected)
+				if !loaded {
+					return m, nil
+				}
+				draft := compose.BuildForward(&source, nil, "")
+				files := compose.ForwardFiles(&source)
+				m.enterComposeState(&models.Message{
+					AccountID: selected.AccountID, From: m.senderForAccount(selected.AccountID), ThreadID: draft.ThreadID,
+					Subject: draft.Subject, To: draft.To, Body: draft.Body, Attachments: files,
+				}, focusTo)
 				m.setComposeTitle("Forward")
 				m.composeEditing = true
 				m.applyComposeFocus()
 				m.clearStatus()
+				if len(files) > 0 {
+					noun := "files"
+					if len(files) == 1 {
+						noun = "file"
+					}
+					m.setStatus(fmt.Sprintf("Forwarding with %d %s", len(files), noun))
+				}
 			}
 		case matchesCompose(msg, m.keys.Compose):
 			m.clearPendingCount()
@@ -722,6 +745,9 @@ func (m Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(agentCount, maintenanceTickCmd())
 	case maintenanceDoneMsg:
 		return m.handleMaintenanceDone(msg)
+	case editorFinishedMsg:
+		m.handleEditorFinished(msg)
+		return m, nil
 	case externalOpenedMsg:
 		if msg.err != nil {
 			m.setError("Could not open " + msg.what + ": " + msg.err.Error())
@@ -866,7 +892,7 @@ func (m *Model) enterComposeState(draft *models.Message, focusIndex int) {
 	m.resetAIBlock()
 	m.state = stateCompose
 	m.activeDraft = draft
-	m.composeBaseline = cloneMessage(draft)
+	m.composeBaseline = draftBaseline(draft)
 	m.composeOriginal = nil
 	m.composeSavedAt = time.Time{}
 	m.composeSession++
@@ -1112,7 +1138,8 @@ func composeDraftHasContent(draft *models.Message) bool {
 	if strings.TrimSpace(draft.Subject) != "" || strings.TrimSpace(draft.Body) != "" {
 		return true
 	}
-	return len(trimRecipients(draft.To)) > 0 || len(trimRecipients(draft.Cc)) > 0 || len(trimRecipients(draft.Bcc)) > 0
+	return len(trimRecipients(draft.To)) > 0 || len(trimRecipients(draft.Cc)) > 0 || len(trimRecipients(draft.Bcc)) > 0 ||
+		len(attachmentInfos(draft)) > 0
 }
 
 func composeDraftEqual(left, right *models.Message) bool {
@@ -1125,7 +1152,8 @@ func composeDraftEqual(left, right *models.Message) bool {
 		left.Body == right.Body &&
 		slices.Equal(trimRecipients(left.To), trimRecipients(right.To)) &&
 		slices.Equal(trimRecipients(left.Cc), trimRecipients(right.Cc)) &&
-		slices.Equal(trimRecipients(left.Bcc), trimRecipients(right.Bcc))
+		slices.Equal(trimRecipients(left.Bcc), trimRecipients(right.Bcc)) &&
+		sameFiles(left, right)
 }
 
 func (m Model) hasUnsavedComposeChanges() bool {
@@ -1484,10 +1512,13 @@ func (m Model) selectedMessage() (models.Message, bool) {
 		Labels:      append([]string{}, msg.Labels...),
 		Size:        msg.Size,
 		Attachments: attachments,
-		UID:         msg.UID,
-		Mailbox:     msg.Mailbox,
-		Flags:       msg.Flags,
-		Meta:        msg.Meta.Clone(),
+		// A list row knows its files by name only; withAttachmentData
+		// loads them when an action needs their data.
+		AttachmentSummary: slices.Clone(msg.AttachmentSummary),
+		UID:               msg.UID,
+		Mailbox:           msg.Mailbox,
+		Flags:             msg.Flags,
+		Meta:              msg.Meta.Clone(),
 	}, true
 }
 
@@ -1525,6 +1556,9 @@ func (m Model) selectedDraft() (*models.Message, bool) {
 		IsDraft:   selected.IsDraft,
 		// W's ruler says when a stored draft was saved (D36).
 		Date: selected.Date,
+		// The files row names the draft's files; their data loads when one
+		// is added or taken off (draftFiles).
+		AttachmentSummary: attachmentInfos(selected),
 	}
 	if strings.TrimSpace(clone.From) == "" {
 		clone.From = m.senderForAccount(clone.AccountID)
@@ -1705,6 +1739,8 @@ func (m *Model) closeComposeToOrigin(kind statusKind, status string) tea.Cmd {
 // never lay out a whole thread, and a cursor move in B runs no thread query.
 func (m *Model) leaveReader() {
 	m.state = stateList
+	// A quote Q showed folds again the next time the message is read.
+	m.quoteShownFor = ""
 	if m.threadView {
 		m.threadView = false
 		m.syncContentViewport(true)
@@ -1713,6 +1749,44 @@ func (m *Model) leaveReader() {
 	if !m.statusError && (m.statusMessage == statusThreadOn || m.statusMessage == statusThreadOff) {
 		m.clearStatus()
 	}
+}
+
+// readerStep is J (+1) and K (−1) in R: the next or previous message in list
+// order, opened in place and marked read; at the end of a page the next one
+// loads.
+func (m *Model) readerStep(delta int) tea.Cmd {
+	next := m.listCursor + delta
+	switch {
+	case len(m.messages) == 0:
+		return nil
+	case next >= len(m.messages):
+		next = len(m.messages) - 1
+	case next < 0:
+		next = 0
+	}
+	if next == m.listCursor {
+		if delta > 0 && m.hasMoreMessages {
+			m.setStatus("Loading more…")
+		} else if delta > 0 {
+			m.setStatus("That was the last message")
+		} else {
+			m.setStatus("That was the first message")
+		}
+		return m.maybeFetchMoreMessages()
+	}
+	m.listCursor = next
+	m.onListCursorMoved()
+	return m.maybeFetchMoreMessages()
+}
+
+// readerPageDown is space in R, as in a pager: a page down, and at the end
+// of the message the next one.
+func (m *Model) readerPageDown() tea.Cmd {
+	if !m.contentViewport.AtBottom() {
+		m.contentViewport.PageDown()
+		return nil
+	}
+	return m.readerStep(1)
 }
 
 // The status the thread toggle (t) leaves.
@@ -1763,6 +1837,93 @@ func (m *Model) markMessageReadAt(ctx context.Context, index int) {
 	}
 	selected.IsRead = true
 	m.messages[index] = selected
+}
+
+// toggleRead is m: the message under the cursor is marked read, or unread
+// again when it was read, to come back to. An unread mark stays until the
+// message is opened again (enter, D, or moving onto it in R).
+func (m *Model) toggleRead() tea.Cmd {
+	selected, ok := m.selectedMessagePtr()
+	if !ok {
+		return nil
+	}
+	id := selected.ID
+	if !selected.IsRead || selected.IsDraft {
+		m.markSelectedMessageRead(context.Background())
+		m.setOK("Message marked as read")
+	} else {
+		if !m.markMessageUnreadAt(m.listCursor) {
+			return nil
+		}
+		m.setOK("Message marked as unread")
+	}
+	m.prepareFreshMessageFetch()
+	return m.fetchMessagesForID(id)
+}
+
+// markMessageUnreadAt marks the message at index unread; it reports false
+// (with the error on the status line) when the service refused.
+func (m *Model) markMessageUnreadAt(index int) bool {
+	if m.service == nil || index < 0 || index >= len(m.messages) || m.messages[index] == nil {
+		return false
+	}
+	selected := m.messages[index]
+	if !selected.IsRead {
+		return true
+	}
+	updated, err := m.service.MarkAsUnread(context.Background(), selected.ID)
+	if err != nil {
+		m.setError("Mark unread failed: " + err.Error())
+		return false
+	}
+	if updated == nil {
+		updated = selected
+		updated.IsRead = false
+	}
+	m.messages[index] = updated
+	if m.mailboxCounts.valid {
+		m.mailboxCounts.unread++
+	}
+	m.keepPreviewGlyph(updated)
+	return true
+}
+
+// toggleStar is F: the message under the cursor is starred here (a sync keeps
+// it until the server's own flag changes), or the star comes off.
+func (m *Model) toggleStar() tea.Cmd {
+	selected, ok := m.selectedMessagePtr()
+	if !ok || m.service == nil {
+		return nil
+	}
+	updated, err := m.service.ToggleStar(context.Background(), selected.ID)
+	if err != nil {
+		m.setError("Star failed: " + err.Error())
+		return nil
+	}
+	if updated == nil {
+		updated = selected
+		updated.IsStarred = !updated.IsStarred
+	}
+	m.messages[m.listCursor] = updated
+	m.keepPreviewGlyph(updated)
+	if updated.IsStarred {
+		m.setOK("Starred")
+	} else {
+		m.setOK("Star removed")
+	}
+	m.prepareFreshMessageFetch()
+	return m.fetchMessagesForID(selected.ID)
+}
+
+// keepPreviewGlyph redraws D's title glyph after m or F changed the message
+// D shows; D keeps the glyph a message had when it opened, so the read mark
+// D itself sets does not show.
+func (m *Model) keepPreviewGlyph(msg *models.Message) {
+	if !m.previewOpen || msg == nil || msg.ID != m.previewGlyph.id {
+		return
+	}
+	glyph, color := rowGlyph(*m, msg)
+	m.previewGlyph.glyph, m.previewGlyph.color = glyph, color
 }
 
 // togglePin pins the message under the cursor to the top of its lists, or
@@ -1832,16 +1993,17 @@ func (m *Model) persistActiveDraft(ctx context.Context) (*models.Message, error)
 
 	if strings.TrimSpace(m.activeDraft.ID) == "" {
 		created, err := m.service.ComposeMessage(ctx, &models.CreateMessageRequest{
-			AccountID: accountID,
-			From:      from,
-			To:        to,
-			Cc:        cc,
-			Bcc:       bcc,
-			Subject:   subject,
-			Body:      body,
-			Labels:    []string{"draft"},
-			ThreadID:  m.activeDraft.ThreadID,
-			Meta:      m.activeDraft.Meta.Clone(),
+			AccountID:   accountID,
+			From:        from,
+			To:          to,
+			Cc:          cc,
+			Bcc:         bcc,
+			Subject:     subject,
+			Body:        body,
+			Labels:      []string{"draft"},
+			Attachments: m.activeDraft.Attachments,
+			ThreadID:    m.activeDraft.ThreadID,
+			Meta:        m.activeDraft.Meta.Clone(),
 		})
 		if err != nil {
 			return nil, err
@@ -1855,12 +2017,12 @@ func (m *Model) persistActiveDraft(ctx context.Context) (*models.Message, error)
 			}
 		}
 		m.activeDraft = created
-		m.composeBaseline = cloneMessage(created)
+		m.composeBaseline = draftBaseline(created)
 		m.composeSavedAt = m.clock()
 		return created, nil
 	}
 
-	updated, err := m.service.UpdateDraft(ctx, m.activeDraft.ID, &models.UpdateMessageRequest{
+	request := &models.UpdateMessageRequest{
 		AccountID: &accountID,
 		From:      &from,
 		Subject:   &subject,
@@ -1868,7 +2030,13 @@ func (m *Model) persistActiveDraft(ctx context.Context) (*models.Message, error)
 		Cc:        &cc,
 		Bcc:       &bcc,
 		Body:      &body,
-	})
+	}
+	if files := m.activeDraft.Attachments; files != nil {
+		// Loaded or changed here: they are the draft's files now. Nil (a
+		// draft reopened without its data) keeps the stored ones.
+		request.Attachments = &files
+	}
+	updated, err := m.service.UpdateDraft(ctx, m.activeDraft.ID, request)
 	if err != nil {
 		return nil, err
 	}
@@ -1896,7 +2064,7 @@ func (m *Model) persistActiveDraft(ctx context.Context) (*models.Message, error)
 		}
 	}
 	m.activeDraft = updated
-	m.composeBaseline = cloneMessage(updated)
+	m.composeBaseline = draftBaseline(updated)
 	m.composeSavedAt = m.clock()
 	return updated, nil
 }
@@ -1944,7 +2112,9 @@ func (m *Model) syncContentViewport(reset bool) {
 	m.syncFocusBox(body, reset)
 	m.syncListWindow()
 	m.syncPreview(body, reset)
-	if m.renderedDoc == nil {
+	if m.renderedDoc == nil || (m.state == stateList && !m.previewOpen) {
+		// B on its own shows the excerpt only: laying the whole message out
+		// waits until R or D (whose link panel needs it) opens.
 		m.contentMessageID = ""
 		m.wrappedBody = ""
 		m.wrappedBodyWidth = 0
@@ -1982,6 +2152,7 @@ func (m *Model) layOutReaderBody() (int, int) {
 	id := m.currentMessageID()
 	if m.state != stateContent {
 		m.readerNotes, m.readerNotesID = nil, ""
+		m.readerQuoteLines = 0
 		width, height := readerBodyWidth(*m)
 		view := renderReaderDocument(m.renderedDoc, width, m.expandURLs, readerOpts{})
 		m.wrappedBody, m.readerLinks = view.text, view.links
@@ -1990,14 +2161,24 @@ func (m *Model) layOutReaderBody() (int, int) {
 	}
 	opts := m.readerRenderOpts()
 	full := max(min(readerTextMax, m.width-4), 1)
-	view := renderReaderDocument(m.renderedDoc, full, m.expandURLs, opts)
+	doc := m.renderedDoc
+	folded, quoteLines := m.quotedTail(doc, full)
+	if quoteLines > 0 && m.quoteShownFor != id {
+		doc, opts.foldedQuote = folded, quoteLines
+	}
+	view := renderReaderDocument(doc, full, m.expandURLs, opts)
 	m.readerNotes, m.readerNotesID = view.notes, id
 	g := readerGeom(*m)
 	width, height := readerBodyWidth(*m)
 	if width != full {
-		view = renderReaderDocument(m.renderedDoc, width, m.expandURLs, opts)
+		_, quoteLines = m.quotedTail(m.renderedDoc, width)
+		if opts.foldedQuote > 0 {
+			opts.foldedQuote = quoteLines
+		}
+		view = renderReaderDocument(doc, width, m.expandURLs, opts)
 		m.readerNotes = view.notes
 	}
+	m.readerQuoteLines = quoteLines
 	content := view.body
 	if msg, ok := m.selectedMessagePtr(); ok && !g.sideShown {
 		if under := readerSectionsUnder(*m, msg, g.textW); len(under) > 0 {
@@ -2285,8 +2466,18 @@ func (m Model) executeCommandPrompt() (tea.Model, tea.Cmd) {
 			m.setError("No draft to send")
 			return m, nil
 		}
-		if cmd, ok := m.sendActiveDraft(); ok {
-			return m, cmd
+		return m.sendWhenReady(sendActiveDraftCmd)
+	case "edit", "e":
+		return m, m.editBodyInEditor()
+	case "attach", "detach":
+		if m.state != stateCompose || m.activeDraft == nil {
+			m.setError("Files are attached in compose")
+			return m, nil
+		}
+		if command == "attach" {
+			m.attachFile(argument)
+		} else {
+			m.detachFile(argument)
 		}
 		return m, nil
 	case "send-at", "send-later":
@@ -2294,7 +2485,7 @@ func (m Model) executeCommandPrompt() (tea.Model, tea.Cmd) {
 			m.setError("No draft to schedule")
 			return m, nil
 		}
-		return m, m.scheduleActiveDraft(argument)
+		return m.sendWhenReady(func(m *Model) tea.Cmd { return m.scheduleActiveDraft(argument) })
 	case "unsend":
 		return m.unsendSelected()
 	case "snooze":
@@ -2398,6 +2589,10 @@ func (m *Model) commandHistoryNext() {
 }
 
 func (m *Model) completeCommandPrompt() {
+	if path, ok := strings.CutPrefix(strings.TrimLeft(m.searchInput.Value(), " "), "attach "); ok && m.state == stateCompose {
+		m.completeAttachArgument(strings.TrimLeft(path, " "))
+		return
+	}
 	current := strings.ToLower(strings.TrimSpace(m.searchInput.Value()))
 	candidates := m.commandPromptCandidates()
 	if current == "" {
@@ -2940,6 +3135,9 @@ func (m Model) composeKey(msg tea.KeyMsg) (Model, tea.Cmd, bool) {
 		m.clearPendingCount()
 		m.openComposeBody(true)
 		return m, nil, true
+	case !m.composeEditing && isSingleRune(msg, 'E'):
+		m.clearPendingCount()
+		return m, m.editBodyInEditor(), true
 	case matchesUp(msg, m.keys.Up) && !m.composeEditing:
 		count := m.consumeCount()
 		if m.focusIndex == focusAccount && msg.Type == tea.KeyUp {
@@ -2986,10 +3184,8 @@ func (m Model) composeKey(msg tea.KeyMsg) (Model, tea.Cmd, bool) {
 		return m, nil, true
 	case key.Matches(msg, m.keys.Send) && m.activeDraft != nil:
 		m.clearPendingCount()
-		if sendCmd, ok := m.sendActiveDraft(); ok {
-			return m, sendCmd, true
-		}
-		return m, nil, true
+		next, sendCmd := m.sendWhenReady(sendActiveDraftCmd)
+		return next, sendCmd, true
 	case msg.String() == "tab" && !m.composeEditing:
 		m.clearPendingCount()
 		m.cycleComposeFocus(1)

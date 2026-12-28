@@ -383,7 +383,7 @@ func TestHelpSitsInTheDFrame(t *testing.T) {
 	// The keys the key line advertises are listed under the same words.
 	for _, pattern := range []string{
 		`enter +read`, `d +trash`, `z +snooze`, `a +archive`, `r +reply`, `←→ +tabs`, `tab/⇧tab +next/previous mailbox`,
-		`@ +account`, `/ +search`, `\? +help`, `q +quit`, `m +mark read`, `V +select a range`,
+		`@ +account`, `/ +search`, `\? +help`, `q +quit`, `m +read/unread`, `F +star/unstar`, `V +select a range`,
 		`g \+ key +go to`, `n/N +next/previous hit`, `: +commands`,
 		// S1b-F5: the B keys with no binding of their own are listed too.
 		`esc +clear search/tag/account`, `0/\$ +top/bottom`,

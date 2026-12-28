@@ -83,7 +83,8 @@ func TestComposeFilesRowSkippedByFocus(t *testing.T) {
 	for range 2 * len(composeFocusOrder) {
 		seen[m.focusIndex] = true
 		files := composeRowWith(composeRows(t, m), "   files    ")
-		assert.Equal(t, "   files    "+glyphDash, strings.TrimRight(files, " "), "files is a read-only row, never focused")
+		assert.Equal(t, "   files    "+glyphDash+"   :attach adds a file", strings.TrimRight(files, " "),
+			"files is a read-only row, never focused; it says how to add one")
 		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyTab})
 	}
 	assert.Len(t, seen, len(composeFocusOrder), "tab visits account, to, cc, subject and body only")

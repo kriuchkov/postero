@@ -1,6 +1,9 @@
 package models
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // DemoAccountName labels demo messages so they are recognisable and never collide
 // with a real account. DemoAccountEmail is the placeholder sender for demo mode.
@@ -108,6 +111,36 @@ func SummarizeAttachments(attachments []*Attachment) []AttachmentInfo {
 		return nil
 	}
 	return out
+}
+
+// MaxAttachmentBytes is the most a message's attachments may come to: what
+// the common mail servers accept (Gmail, Outlook and most hosts take 20–25 MB
+// a message). A larger message is refused before it is sent, not by the
+// server after it.
+const MaxAttachmentBytes = 25 << 20
+
+// AttachmentBytes is the size of the attachments' data together.
+func AttachmentBytes(attachments []*Attachment) int64 {
+	var total int64
+	for _, attachment := range attachments {
+		if attachment != nil {
+			total += int64(len(attachment.Data))
+		}
+	}
+	return total
+}
+
+// HasRecipients reports whether a message has anybody to go to: a non-blank
+// to, cc or bcc address.
+func HasRecipients(message *Message) bool {
+	for _, list := range [][]string{message.To, message.Cc, message.Bcc} {
+		for _, address := range list {
+			if strings.TrimSpace(address) != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Account represents an email account configuration

@@ -34,10 +34,10 @@ type ReplyOptions struct {
 }
 
 func BuildReply(message *models.Message, options ReplyOptions) Draft {
-	to := dedupeAddresses([]string{message.From}, options.Self)
+	to := dedupeAddresses(replyTargets(message), options.Self)
 	cc := []string{}
 	if options.ReplyAll {
-		to = dedupeAddresses(append([]string{message.From}, message.To...), options.Self)
+		to = dedupeAddresses(append(replyTargets(message), message.To...), options.Self)
 		cc = dedupeAddresses(message.Cc, options.Self)
 	}
 
@@ -70,6 +70,22 @@ func BuildForward(message *models.Message, to []string, body string) Draft {
 		Body:     forwardBody,
 		ThreadID: threadID(message),
 	}
+}
+
+// replyTargets is where a reply goes (RFC 5322 §3.6.2): the Reply-To
+// addresses when the sender set any (a mailing list, a help desk, a no-reply
+// sender), the sender otherwise.
+func replyTargets(message *models.Message) []string {
+	var targets []string
+	for _, address := range message.Meta.ReplyTo {
+		if strings.TrimSpace(address) != "" {
+			targets = append(targets, address)
+		}
+	}
+	if len(targets) == 0 {
+		return []string{message.From}
+	}
+	return targets
 }
 
 func prefixSubject(subject, prefix string) string {
@@ -124,16 +140,21 @@ func buildForwardBody(message *models.Message) string {
 		dateLine = message.Date.Format(time.RFC1123Z)
 	}
 
-	return strings.TrimSpace(fmt.Sprintf(`
-
----------- Forwarded message ----------
-From: %s
-Date: %s
-Subject: %s
-To: %s
-Cc: %s
-
-%s`, message.From, dateLine, message.Subject, strings.Join(message.To, ", "), strings.Join(message.Cc, ", "), readableBody(message)))
+	var sb strings.Builder
+	sb.WriteString("---------- Forwarded message ----------\n")
+	for _, header := range [][2]string{
+		{"From", message.From},
+		{"Date", dateLine},
+		{"Subject", message.Subject},
+		{"To", strings.Join(message.To, ", ")},
+		{"Cc", strings.Join(message.Cc, ", ")},
+	} {
+		// A header the message does not have is left out, not left blank.
+		if strings.TrimSpace(header[1]) != "" {
+			sb.WriteString(header[0] + ": " + header[1] + "\n")
+		}
+	}
+	return strings.TrimSpace(sb.String() + "\n" + readableBody(message))
 }
 
 func quoteText(body string) string {

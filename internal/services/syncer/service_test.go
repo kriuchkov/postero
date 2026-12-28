@@ -199,6 +199,47 @@ func TestSyncPreservesLocalMessageState(t *testing.T) {
 	assert.Equal(t, []string{"inbox"}, fresh.Labels, "an unknown message is adopted into inbox as before")
 }
 
+// TestSyncKeepsWhatTheUserMarkedHere: mail marked unread or unstarred here
+// stays so while the server still says what it said at the last fetch; a
+// change made on another client since then wins.
+func TestSyncKeepsWhatTheUserMarkedHere(t *testing.T) {
+	t.Parallel()
+
+	seen := &models.ServerFlags{Seen: true, Flagged: true}
+	imap := &imapStub{messages: []*models.Message{
+		{ID: "imap-100-1", IsRead: true, IsStarred: true}, // unchanged on the server
+		{ID: "imap-100-2", IsRead: true},                  // read on a phone since
+		{ID: "imap-100-3", IsRead: true},                  // stored before baselines
+		{ID: "imap-100-4", IsStarred: true},               // new mail
+		{ID: "imap-100-5"},                                // unread and unstarred on a phone since
+	}}
+	store := &statefulStore{existing: map[string]*models.Message{
+		"imap-work-100-1": {ID: "imap-work-100-1", Meta: models.MessageMeta{ServerFlags: seen}},
+		"imap-work-100-2": {ID: "imap-work-100-2", Meta: models.MessageMeta{ServerFlags: &models.ServerFlags{}}},
+		"imap-work-100-3": {ID: "imap-work-100-3"},
+		"imap-work-100-5": {ID: "imap-work-100-5", IsRead: true, IsStarred: true, Meta: models.MessageMeta{ServerFlags: seen}},
+	}}
+	service := NewService(store, func() ports.IMAPRepository { return imap })
+
+	synced, err := service.SyncAccounts(context.Background(), []models.SyncTarget{{AccountName: "work"}})
+	require.NoError(t, err)
+	require.Len(t, synced, 5)
+
+	assert.False(t, synced[0].IsRead, "marked unread here, and the server has not changed")
+	assert.False(t, synced[0].IsStarred, "unstarred here, and the server has not changed")
+	assert.False(t, synced[0].Flags.Seen)
+	assert.True(t, synced[1].IsRead, "read on another client after the last fetch")
+	assert.True(t, synced[2].IsRead, "without a baseline a flag set on either side stays")
+	assert.True(t, synced[3].IsStarred)
+	assert.False(t, synced[4].IsRead, "marked unread on another client after the last fetch")
+	assert.False(t, synced[4].IsStarred, "unstarred on another client after the last fetch")
+	for _, msg := range synced {
+		require.NotNil(t, msg.Meta.ServerFlags, "every fetch records the server's flags for the next one")
+	}
+	assert.Equal(t, models.ServerFlags{Seen: true, Flagged: true}, *synced[0].Meta.ServerFlags)
+	assert.Equal(t, models.ServerFlags{Flagged: true}, *synced[3].Meta.ServerFlags)
+}
+
 func TestSyncAccountsHonorsTargetOverrides(t *testing.T) {
 	t.Parallel()
 
@@ -342,6 +383,7 @@ type movingIMAP struct {
 
 	moved   []uint32
 	failUID uint32
+	onMove  func() // runs while the server moves the message
 }
 
 func (s *movingIMAP) MoveToTrash(_ context.Context, _ string, uid uint32) (string, error) {
@@ -349,7 +391,33 @@ func (s *movingIMAP) MoveToTrash(_ context.Context, _ string, uid uint32) (strin
 		return "", errors.New("move failed")
 	}
 	s.moved = append(s.moved, uid)
+	if s.onMove != nil {
+		s.onMove()
+	}
 	return "Trash", nil
+}
+
+// TestSyncKeepsAnUndoMadeDuringATrashMove: a message restored here while the
+// sync moves its server copy stays restored.
+func TestSyncKeepsAnUndoMadeDuringATrashMove(t *testing.T) {
+	t.Parallel()
+
+	const id = "imap-work-100-7"
+	trashed := &models.Message{ID: id, AccountID: "work", UID: 7, Mailbox: "INBOX", IsDeleted: true}
+	trashed.Meta.TrashPending = true
+	store := &memStore{messages: map[string]*models.Message{id: trashed}}
+	imap := &movingIMAP{onMove: func() {
+		restored := *store.messages[id]
+		restored.IsDeleted, restored.Meta.TrashPending = false, false
+		store.messages[id] = &restored
+	}}
+	service := NewService(store, func() ports.IMAPRepository { return imap })
+
+	_, err := service.SyncAccounts(context.Background(), []models.SyncTarget{{AccountName: "work"}})
+	require.NoError(t, err)
+	assert.Equal(t, []uint32{7}, imap.moved)
+	assert.False(t, store.messages[id].IsDeleted, "the undo stands")
+	assert.Equal(t, "Trash", store.messages[id].Mailbox, "and the record says where the server copy went")
 }
 
 // TestSyncMovesTrashThatFailedToReachTheServer: a message trashed here whose

@@ -773,6 +773,7 @@ func TestRowGlyphPriority(t *testing.T) {
 		{"draft inside Drafts", 2, &models.Message{IsDraft: true}, "", p.Text},
 		{"unread", 0, &models.Message{}, "●", p.Primary},
 		{"starred", 0, &models.Message{IsRead: true, IsStarred: true}, "★", p.Highlight},
+		{"starred outranks unread", 0, &models.Message{IsStarred: true}, "★", p.Highlight},
 		{"answered", 0, &models.Message{IsRead: true, Flags: models.MessageFlags{Answered: true}}, "↩", p.SubText},
 		{"signed", 0, &models.Message{IsRead: true, Meta: models.MessageMeta{Crypto: &models.CryptoStatus{Signed: true, SignatureValid: true}}}, "✓", p.OK},
 		{"plain", 0, &models.Message{IsRead: true}, "", p.Text},

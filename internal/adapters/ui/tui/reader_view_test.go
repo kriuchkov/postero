@@ -440,7 +440,7 @@ func TestReaderLowTerminalSteps(t *testing.T) {
 
 func TestReaderKeyLineDropOrder(t *testing.T) {
 	m := readerModel(t, 160)
-	board := " j/k scroll   t thread   r reply   R all   f forward   A ai reply   L links   v files   B safe view   D decrypt   a archive   z snooze"
+	board := " j/k scroll   J/K next   t thread   r reply   R all   f forward   A ai reply   L links   v files   B safe view   D decrypt   a archive   z snooze"
 	line := ansi.Strip(renderReaderKeyLine(m, 160))
 	assert.True(t, strings.HasPrefix(line, board), line)
 	assert.True(t, strings.HasSuffix(line, "esc back "), line)
@@ -456,9 +456,9 @@ func TestReaderKeyLineDropOrder(t *testing.T) {
 		}
 		return out
 	}
-	assert.Equal(t, []string{"j/k", "t", "r", "R", "f", "A", "L", "v"}, keys(100), "100 columns drop z, a, D and B")
-	assert.Equal(t, []string{"j/k", "t", "r", "A", "L", "v"}, keys(80))
-	assert.Equal(t, []string{"j/k", "r", "A"}, keys(50))
+	assert.Equal(t, []string{"j/k", "J/K", "t", "r", "f", "A", "L", "v"}, keys(100), "100 columns drop z, a, D, B and R")
+	assert.Equal(t, []string{"j/k", "J/K", "t", "r", "A", "L"}, keys(80))
+	assert.Equal(t, []string{"j/k", "J/K", "r"}, keys(50), "the next message outlasts the AI reply")
 	assert.Empty(t, keys(12))
 	assert.True(t, strings.HasSuffix(ansi.Strip(renderReaderKeyLine(m, 12)), "esc back "), "esc back never goes")
 

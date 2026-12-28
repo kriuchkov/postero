@@ -323,6 +323,13 @@ func focusModel(w, h int) Model {
 	return m
 }
 
+// inReader is m with R open on the selected message.
+func inReader(m Model) Model {
+	m.state = stateContent
+	m.syncContentViewport(true)
+	return m
+}
+
 // focusRows are the plain rows of the focus box in the full view.
 func focusRows(m Model) []string {
 	g := browseLayout(m)
@@ -412,7 +419,8 @@ func TestFocusBoxHiddenBelow24Rows(t *testing.T) {
 func TestFocusBoxFootnotesMatchReader(t *testing.T) {
 	forceColorProfile(t)
 	m := focusModel(160, 36)
-	readerNumbers := footnotePattern.FindAllString(ansi.Strip(m.wrappedBody), -1)
+	reader := inReader(m)
+	readerNumbers := footnotePattern.FindAllString(ansi.Strip(reader.wrappedBody), -1)
 	require.NotEmpty(t, readerNumbers)
 
 	excerpt := strings.Join(m.focusLines, " ")
@@ -420,7 +428,7 @@ func TestFocusBoxFootnotesMatchReader(t *testing.T) {
 	assert.Contains(t, excerpt, "по ссылке [2]")
 	assert.NotContains(t, excerpt, "финальную версию", "quoted blocks are left out")
 	assert.Contains(t, excerpt, "calendar.example.com [4 !]", "the quote's link keeps its number, so the next one is [4] as in the reader")
-	assert.Contains(t, ansi.Strip(m.wrappedBody), "calendar.example.com [4 !]")
+	assert.Contains(t, ansi.Strip(reader.wrappedBody), "calendar.example.com [4 !]")
 	assert.NotContains(t, excerpt, "Part of a conversation", "the thread notice is not message text")
 	assert.NotContains(t, excerpt, "Attachments:", "nor is the attachment list")
 
@@ -465,7 +473,8 @@ func TestFocusBoxEncryptedMessage(t *testing.T) {
 	excerpt := strings.Join(m.focusLines, " ")
 	assert.Contains(t, excerpt, "the plaintext body")
 	assert.NotContains(t, excerpt, "Decrypted for reading", "the notice belongs to the reader")
-	assert.Contains(t, ansi.Strip(m.wrappedBody), "Decrypted for reading", "R still shows it")
+	reader := inReader(m)
+	assert.Contains(t, ansi.Strip(reader.wrappedBody), "Decrypted for reading", "R still shows it")
 }
 
 // TestFocusBoxIgnoresAttachmentPreview: a text attachment opened in R is the
@@ -578,4 +587,43 @@ type countingService struct {
 func (s *countingService) CountMessages(ctx context.Context, criteria models.SearchCriteria) (int, error) {
 	s.counts++
 	return s.messageServiceStub.CountMessages(ctx, criteria)
+}
+
+// TestOwnMailListsWhoItGoesTo: Sent, Drafts and Outbox name the recipient
+// (with how many more) under a `to` column, not the user's own address on
+// every row; mail the user wrote shown elsewhere has an arrow before it.
+func TestOwnMailListsWhoItGoesTo(t *testing.T) {
+	m := testModel()
+	m.now = func() time.Time { return time.Date(2026, 3, 20, 14, 0, 0, 0, time.UTC) }
+	m.width, m.height = 120, 20
+	m.state = stateList
+	sent := &models.Message{
+		ID: "s1", AccountID: "personal", Subject: "Offer", From: "me@example.com",
+		To: []string{"Ivan Petrov <ivan@example.com>"}, Cc: []string{"anna@example.com", "me@example.com"},
+		Labels: []string{"sent"}, IsRead: true, Date: time.Date(2026, 3, 20, 10, 0, 0, 0, time.UTC),
+	}
+	empty := &models.Message{
+		ID: "d1", AccountID: "personal", Subject: "Idea", From: "me@example.com",
+		IsDraft: true, IsRead: true, Date: time.Date(2026, 3, 20, 9, 0, 0, 0, time.UTC),
+	}
+	m.messages = []*models.Message{sent, empty}
+	for index, item := range m.sidebarItems {
+		if item == "Sent" {
+			m.sidebarCursor = index
+		}
+	}
+	require.Equal(t, "Sent", m.currentFolder())
+
+	lines := ansi.Strip(renderList(m, 120, 10))
+	assert.Contains(t, lines, "   to                    subject")
+	assert.Contains(t, lines, "Ivan Petrov +1", "the first recipient and how many more; the user is not one of them")
+	assert.Contains(t, lines, "(no recipient)")
+	assert.NotContains(t, lines, "me@example.com")
+	assert.NotContains(t, lines, glyphArrow, "inside Sent every row is a recipient: no arrow")
+
+	m.sidebarCursor = 0
+	require.Equal(t, "Inbox", m.currentFolder())
+	lines = ansi.Strip(renderList(m, 120, 10))
+	assert.Contains(t, lines, "   from                  subject")
+	assert.Contains(t, lines, glyphArrow+" Ivan Petrov +1", "sent mail in another view says it went out")
 }

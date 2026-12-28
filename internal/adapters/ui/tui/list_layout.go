@@ -65,11 +65,7 @@ func renderEmptyList(m Model, width, rows int) []string {
 	if m.messagesLoading {
 		return []string{renderListLoadingRow(m, width)}
 	}
-	title := "No messages"
-	subtitle := "Press ctrl+r to sync, or try another mailbox."
-	if len(m.accountNames) == 0 {
-		subtitle = "No account yet — run :setup to add one."
-	}
+	title, subtitle := emptyMailbox(m)
 	if strings.TrimSpace(m.searchQuery) != "" {
 		title = "No matches"
 		subtitle = "Refine the filter or press Esc to clear search."
@@ -91,6 +87,25 @@ func renderEmptyList(m Model, width, rows int) []string {
 		lines = append(lines, indent+mutedStyle.Render(line))
 	}
 	return lines
+}
+
+// emptyMailbox says what an empty folder means: a sync can fill the folders
+// the server keeps, while Drafts, Outbox and Snoozed fill from here.
+func emptyMailbox(m Model) (string, string) {
+	if strings.TrimSpace(m.activeTagID) == "" {
+		switch m.currentFolder() {
+		case "Drafts":
+			return "No drafts", "c writes a message; it stays here until you send it."
+		case "Outbox":
+			return "Nothing waiting to be sent", ":send-at in compose schedules a message."
+		case "Snoozed":
+			return "Nothing snoozed", "z hides a message until a time you pick."
+		}
+	}
+	if len(m.accountNames) == 0 {
+		return "No messages", "No account yet — run :setup to add one."
+	}
+	return "No messages", "Press ctrl+r to sync, or try another mailbox."
 }
 
 // renderListLoadingRow is the spinner (accent) and `Loading mailbox...`,

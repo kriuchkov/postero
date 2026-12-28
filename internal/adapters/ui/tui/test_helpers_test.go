@@ -28,6 +28,8 @@ type messageServiceStub struct {
 	sendCalls         []string
 	sendErr           error
 	markReadCalls     []string
+	markUnreadCalls   []string
+	starCalls         []string
 	markReadErr       error
 	archiveCalls      []string
 	archiveErr        error
@@ -182,6 +184,24 @@ func (s *messageServiceStub) UpdateDraft(
 }
 
 func (s *messageServiceStub) ToggleStar(_ context.Context, id string) (*models.Message, error) {
+	s.starCalls = append(s.starCalls, id)
+	for _, msg := range s.inbox {
+		if msg != nil && msg.ID == id {
+			msg.IsStarred = !msg.IsStarred
+			return msg, nil
+		}
+	}
+	return &models.Message{ID: id, IsStarred: true}, nil
+}
+
+func (s *messageServiceStub) MarkAsUnread(_ context.Context, id string) (*models.Message, error) {
+	s.markUnreadCalls = append(s.markUnreadCalls, id)
+	for _, msg := range s.inbox {
+		if msg != nil && msg.ID == id {
+			msg.IsRead = false
+			return msg, nil
+		}
+	}
 	return &models.Message{ID: id}, nil
 }
 
@@ -383,6 +403,7 @@ func testModelWithService(service *messageServiceStub) Model {
 		}(),
 		aiPromptInput:   textinput.New(),
 		contentViewport: viewport.New(0, 0),
+		docs:            &docCache{},
 		help:            help.New(),
 		toInput:         textinput.New(),
 		subjectInput:    textinput.New(),

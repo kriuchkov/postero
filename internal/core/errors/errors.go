@@ -41,6 +41,7 @@ var (
 	ErrAuthenticationFailed  = stderrors.New("authentication failed")
 	ErrEmptySubject          = stderrors.New("subject cannot be empty")
 	ErrNoRecipients          = stderrors.New("no recipients specified")
+	ErrAttachmentsTooLarge   = stderrors.New("more than mail servers take")
 	ErrPasswordNotConfigured = stderrors.New("password is not configured")
 	ErrSnapshotNil           = stderrors.New("snapshot is nil")
 )
@@ -58,6 +59,22 @@ func PasswordNotConfigured(account string) error {
 		"password_not_configured",
 		fmt.Sprintf("account %s password is not configured", account),
 		ErrPasswordNotConfigured,
+	)
+}
+
+// NoRecipients reports a message that has nobody to go to: no to, cc or bcc.
+func NoRecipients() error {
+	return NewDomainError("no_recipients", "the message has no recipients", ErrNoRecipients)
+}
+
+// AttachmentsTooLarge reports a message whose files come to total bytes, over
+// the limit.
+func AttachmentsTooLarge(total, limit int64) error {
+	const megabyte = 1 << 20
+	return NewDomainError(
+		"attachments_too_large",
+		fmt.Sprintf("the files come to %.1f MB, over the limit of %d MB", float64(total)/megabyte, limit/megabyte),
+		ErrAttachmentsTooLarge,
 	)
 }
 

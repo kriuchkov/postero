@@ -425,3 +425,66 @@ func TestWatcherRetriesAfterAFailure(t *testing.T) {
 	_, cmd := updateModelWithCmd(t, m, mailArrivedMsg{err: assert.AnError})
 	require.NotNil(t, cmd, "a failed watch is retried after a pause")
 }
+
+func TestSendNeedsARecipient(t *testing.T) {
+	service := &messageServiceStub{inbox: sampleMessages(), composedDraftID: "draft-42"}
+	m := testModelWithService(service)
+	m.enterComposeState(&models.Message{AccountID: "personal", Subject: "Hello", Body: "Body"}, focusBody)
+
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyCtrlX})
+
+	assert.Equal(t, stateCompose, m.state, "the draft stays open")
+	assert.Equal(t, focusTo, m.focusIndex)
+	assert.True(t, m.composeEditing, "the to field takes the keys at once")
+	assert.True(t, m.statusError)
+	assert.Equal(t, "Add a recipient: the message has no to, cc or bcc", m.statusMessage)
+	assert.Empty(t, service.composeCalls)
+	assert.Empty(t, service.sendCalls)
+	assert.Empty(t, service.queueCalls)
+}
+
+func TestSendWithoutASubjectAsksFirst(t *testing.T) {
+	service := &messageServiceStub{inbox: sampleMessages(), composedDraftID: "draft-42"}
+	m := testModelWithService(service)
+	m.width, m.height = 100, 30
+	m.enterComposeState(&models.Message{AccountID: "personal", To: []string{"user@example.com"}, Body: "Body"}, focusBody)
+
+	m.setError("Add a recipient: the message has no to, cc or bcc")
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyCtrlX})
+	require.NotNil(t, m.choice)
+	assert.Empty(t, m.statusMessage, "the error answered since is gone from under the question")
+	assert.Contains(t, ansi.Strip(m.View()), "Send without a subject?")
+	assert.Empty(t, service.sendCalls)
+
+	// n goes back to write one.
+	m = updateModel(t, m, keyRune('n'))
+	assert.Nil(t, m.choice)
+	assert.Equal(t, stateCompose, m.state)
+	assert.Equal(t, focusSubject, m.focusIndex)
+	assert.True(t, m.composeEditing)
+	assert.Empty(t, service.sendCalls)
+
+	// y sends it as it is.
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyCtrlX})
+	m = updateModel(t, m, keyRune('y'))
+	assert.Equal(t, []string{"draft-42"}, service.sendCalls)
+	assert.Equal(t, stateList, m.state)
+	assert.Equal(t, "Message sent", m.statusMessage)
+}
+
+func TestScheduledSendNeedsARecipientToo(t *testing.T) {
+	service := &messageServiceStub{inbox: sampleMessages(), composedDraftID: "draft-42"}
+	m := testModelWithService(service)
+	m.enterComposeState(&models.Message{AccountID: "personal", Subject: "Hello", Body: "Body"}, focusBody)
+	m.composeEditing = false
+
+	m = updateModel(t, m, keyRune(':'))
+	for _, r := range "send-at tomorrow 9:00" {
+		m = updateModel(t, m, keyRune(r))
+	}
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+
+	assert.Equal(t, stateCompose, m.state)
+	assert.Equal(t, focusTo, m.focusIndex)
+	assert.Empty(t, service.queueCalls)
+}

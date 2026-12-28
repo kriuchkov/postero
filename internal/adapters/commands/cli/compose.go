@@ -3,9 +3,6 @@ package cli
 import (
 	"context"
 	"fmt"
-	"mime"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -15,6 +12,7 @@ import (
 	appcore "github.com/kriuchkov/postero/internal/app"
 	coreerrors "github.com/kriuchkov/postero/internal/core/errors"
 	"github.com/kriuchkov/postero/internal/core/models"
+	"github.com/kriuchkov/postero/pkg/attach"
 	"github.com/kriuchkov/postero/pkg/compose"
 	"github.com/kriuchkov/postero/pkg/when"
 )
@@ -110,28 +108,20 @@ func init() {
 func loadComposeAttachments(paths []string) ([]*models.Attachment, error) {
 	attachments := make([]*models.Attachment, 0, len(paths))
 	for _, path := range paths {
-		trimmed := strings.TrimSpace(path)
-		if trimmed == "" {
+		if strings.TrimSpace(path) == "" {
 			continue
 		}
-		data, err := os.ReadFile(trimmed)
+		attachment, err := attach.Load(path)
 		if err != nil {
-			return nil, errors.Wrapf(err, "read attachment %s", trimmed)
+			return nil, err
 		}
-		filename := filepath.Base(trimmed)
-		mimeType := mime.TypeByExtension(strings.ToLower(filepath.Ext(filename)))
-		if mimeType == "" {
-			mimeType = "application/octet-stream"
-		}
-		attachments = append(attachments, &models.Attachment{
-			Filename: filename,
-			Size:     int64(len(data)),
-			MimeType: mimeType,
-			Data:     data,
-		})
+		attachments = append(attachments, attachment)
 	}
 	if len(attachments) == 0 {
 		return nil, nil
+	}
+	if total := models.AttachmentBytes(attachments); total > models.MaxAttachmentBytes {
+		return nil, coreerrors.AttachmentsTooLarge(total, models.MaxAttachmentBytes)
 	}
 	return attachments, nil
 }

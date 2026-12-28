@@ -29,6 +29,9 @@ type UpdateMessageRequest struct {
 	Cc        *[]string `json:"cc"`
 	Bcc       *[]string `json:"bcc"`
 	Body      *string   `json:"body"`
+	// Attachments, when set, replace the draft's files (an empty list
+	// removes them all); nil keeps the files it has.
+	Attachments *[]*Attachment `json:"attachments,omitempty"`
 }
 
 // SearchCriteria represents message search parameters.

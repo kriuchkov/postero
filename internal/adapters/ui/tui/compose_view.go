@@ -636,16 +636,18 @@ func composeRecipientsValue(values []string, text, muted lipgloss.Style, room in
 	return ansi.Truncate(strings.Join(parts, text.Render(", ")), room, "…")
 }
 
-// composeFilesValue lists the draft's attachments, or a muted `—`.
+// composeFilesValue lists the draft's files with their sizes, or a muted `—`
+// and how to add one.
 func composeFilesValue(m Model, muted lipgloss.Style, room int) string {
-	names := make([]string, 0, len(m.activeDraft.Attachments))
-	for _, attachment := range m.activeDraft.Attachments {
-		if attachment != nil && strings.TrimSpace(attachment.Filename) != "" {
-			names = append(names, sanitizeCellText(attachment.Filename))
+	infos := attachmentInfos(m.activeDraft)
+	names := make([]string, 0, len(infos))
+	for _, info := range infos {
+		if strings.TrimSpace(info.Filename) != "" {
+			names = append(names, sanitizeCellText(info.Filename)+" "+sizeLabel(int(info.Size)))
 		}
 	}
 	if len(names) == 0 {
-		return muted.Render(glyphDash)
+		return muted.Render(ansi.Truncate(glyphDash+"   :attach adds a file", room, "…"))
 	}
 	return muted.Render(ansi.Truncate(strings.Join(names, ", "), room, "…"))
 }

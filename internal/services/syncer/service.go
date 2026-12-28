@@ -108,8 +108,8 @@ func (s *Service) syncTarget(ctx context.Context, target models.SyncTarget) ([]*
 	return messages, nil
 }
 
-// pushPendingTrash moves the account's messages whose trash move failed
-// earlier (TrashPending, set by the message service) to the server's trash,
+// pushPendingTrash moves the account's messages whose trash move is still owed
+// (TrashPending, set by the message service) to the server's trash,
 // over the sync's own connection. A move that fails again stays pending for
 // the next sync; it never fails the sync.
 func (s *Service) pushPendingTrash(ctx context.Context, repo ports.IMAPRepository, accountName string) {
@@ -135,6 +135,11 @@ func (s *Service) pushPendingTrash(ctx context.Context, repo ports.IMAPRepositor
 		}
 		trash, err := repo.MoveToTrash(ctx, msg.Mailbox, msg.UID)
 		if err != nil {
+			continue
+		}
+		// Read again after the round-trip: an undo made meanwhile stands.
+		msg, err = s.store.GetByID(ctx, listed.ID)
+		if err != nil || msg == nil {
 			continue
 		}
 		msg.Mailbox, msg.UID = trash, 0
@@ -195,14 +200,23 @@ func (s *Service) adoptMessage(msg *models.Message, accountName string) {
 // back into the inbox (the upsert overwrites labels and flags wholesale). The
 // server stays authoritative for content; the local copy for state.
 func (s *Service) mergeLocalState(ctx context.Context, msg *models.Message) bool {
+	// What the server says now is the baseline the next sync compares with.
+	server := models.ServerFlags{Seen: msg.IsRead, Flagged: msg.IsStarred}
+	msg.Meta.ServerFlags = &server
 	existing, err := s.store.GetByID(ctx, msg.ID)
 	if err != nil || existing == nil {
 		return false
 	}
 	msg.IsDeleted = msg.IsDeleted || existing.IsDeleted
 	msg.IsSpam = msg.IsSpam || existing.IsSpam
-	msg.IsRead = msg.IsRead || existing.IsRead
-	msg.IsStarred = msg.IsStarred || existing.IsStarred
+	// Read and starred can be set and cleared both here and on another
+	// client (a phone), so they merge against the last fetch.
+	var lastSeen, lastFlagged *bool
+	if last := existing.Meta.ServerFlags; last != nil {
+		lastSeen, lastFlagged = &last.Seen, &last.Flagged
+	}
+	msg.IsRead = mergeFlag(server.Seen, existing.IsRead, lastSeen)
+	msg.IsStarred = mergeFlag(server.Flagged, existing.IsStarred, lastFlagged)
 	// The server has no pin; the stored one stands.
 	msg.IsPinned = existing.IsPinned
 	msg.Flags.Deleted = msg.IsDeleted
@@ -230,6 +244,21 @@ func (s *Service) mergeLocalState(ctx context.Context, msg *models.Message) bool
 		msg.Meta.Calendar.Response = existing.Meta.Calendar.Response
 	}
 	return true
+}
+
+// mergeFlag decides a flag the user sets both here and on other clients: the
+// local value stands until the server's changes from what the last fetch saw,
+// and then the server's is the newer one. Without a last fetch on record (mail
+// stored before it was kept), a flag set on either side stays set.
+func mergeFlag(server, local bool, last *bool) bool {
+	switch {
+	case last == nil:
+		return server || local
+	case server == *last:
+		return local
+	default:
+		return server
+	}
 }
 
 // scopeMessageID prefixes a message ID with the owning account so IDs stay unique

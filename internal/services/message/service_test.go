@@ -208,6 +208,45 @@ func TestMarkAsRead(t *testing.T) {
 	assert.True(t, msg.IsRead)
 }
 
+func TestMarkAsUnread(t *testing.T) {
+	repo := mocks.NewMockMessageRepository(t)
+	repo.On("GetByID", context.Background(), "msg-1").Return(&models.Message{
+		ID: "msg-1", IsRead: true, Flags: models.MessageFlags{Seen: true},
+	}, nil)
+	repo.On("Save", context.Background(), mock.MatchedBy(func(message *models.Message) bool {
+		return message != nil && !message.IsRead && !message.Flags.Seen
+	})).Return(nil)
+
+	msg, err := NewService(repo).MarkAsUnread(context.Background(), "msg-1")
+
+	require.NoError(t, err)
+	assert.False(t, msg.IsRead)
+}
+
+func TestMarkAsUnreadSkipsSaveForUnreadMessage(t *testing.T) {
+	repo := mocks.NewMockMessageRepository(t)
+	repo.On("GetByID", context.Background(), "msg-2").Return(&models.Message{ID: "msg-2"}, nil)
+
+	msg, err := NewService(repo).MarkAsUnread(context.Background(), "msg-2")
+
+	require.NoError(t, err)
+	assert.False(t, msg.IsRead)
+	repo.AssertNotCalled(t, "Save", mock.Anything, mock.Anything)
+}
+
+func TestToggleStarKeepsTheFlagInStep(t *testing.T) {
+	repo := mocks.NewMockMessageRepository(t)
+	repo.On("GetByID", context.Background(), "msg-3").Return(&models.Message{ID: "msg-3"}, nil)
+	repo.On("Save", context.Background(), mock.MatchedBy(func(message *models.Message) bool {
+		return message.IsStarred && message.Flags.Flagged
+	})).Return(nil)
+
+	msg, err := NewService(repo).ToggleStar(context.Background(), "msg-3")
+
+	require.NoError(t, err)
+	assert.True(t, msg.IsStarred)
+}
+
 func TestTogglePin(t *testing.T) {
 	repo := mocks.NewMockMessageRepository(t)
 	stored := &models.Message{ID: "msg-1", Subject: "Contract"}
@@ -386,7 +425,7 @@ func TestSendMessageWithoutSMTPFactoryOnlySaves(t *testing.T) {
 func TestSendMessageReturnsErrorWhenSMTPFactoryFails(t *testing.T) {
 	repo := mocks.NewMockMessageRepository(t)
 	repo.On("GetByID", context.Background(), "draft-3").Return(&models.Message{
-		ID: "draft-3", AccountID: "personal", IsDraft: true, Labels: []string{"draft"},
+		ID: "draft-3", AccountID: "personal", To: []string{"bob@example.com"}, IsDraft: true, Labels: []string{"draft"},
 	}, nil)
 
 	svc := NewServiceWithSMTP(repo, func(_ string) (ports.SMTPRepository, error) {
@@ -487,6 +526,70 @@ func TestForwardMessageBuildsForwardDraft(t *testing.T) {
 	require.NotNil(t, fwd)
 	assert.Contains(t, fwd.Subject, "Fwd:")
 	assert.True(t, fwd.IsDraft)
+}
+
+func TestForwardMessageCarriesTheFiles(t *testing.T) {
+	repo := mocks.NewMockMessageRepository(t)
+	repo.On("GetByID", context.Background(), "orig-3").Return(&models.Message{
+		ID: "orig-3", Subject: "Invoice", From: "billing@example.com", Body: "See the invoice.",
+		Attachments: []*models.Attachment{
+			{Filename: "invoice.pdf", MimeType: "application/pdf", Data: []byte("pdf")},
+			{Filename: "logo.png", MimeType: "image/png", Inline: true, Data: []byte("png")},
+		},
+	}, nil)
+	var saved *models.Message
+	repo.On("Save", context.Background(), mock.Anything).Run(func(args mock.Arguments) {
+		saved = args.Get(1).(*models.Message)
+	}).Return(nil)
+
+	_, err := NewService(repo).ForwardMessage(context.Background(), "orig-3", []string{"accounts@example.com"})
+
+	require.NoError(t, err)
+	require.NotNil(t, saved)
+	require.Len(t, saved.Attachments, 1, "the file goes along; the inline logo does not")
+	assert.Equal(t, "invoice.pdf", saved.Attachments[0].Filename)
+}
+
+func TestSearchKeepsTheFileNames(t *testing.T) {
+	repo := mocks.NewMockMessageRepository(t)
+	criteria := models.SearchCriteria{Limit: 10}
+	repo.On("Search", context.Background(), criteria).Return([]*models.Message{{
+		ID: "with-file", AttachmentSummary: []models.AttachmentInfo{{Filename: "report.pdf", Size: 36}},
+	}}, nil)
+
+	found, err := NewService(repo).SearchMessages(context.Background(), criteria)
+
+	require.NoError(t, err)
+	require.Len(t, found, 1)
+	assert.Equal(t, []models.AttachmentInfo{{Filename: "report.pdf", Size: 36}}, found[0].AttachmentSummary,
+		"the list's files column and a reopened draft name the files from it")
+}
+
+func TestUpdateDraftReplacesOrClearsTheFiles(t *testing.T) {
+	repo := mocks.NewMockMessageRepository(t)
+	draft := &models.Message{ID: "draft-files", IsDraft: true, Attachments: []*models.Attachment{{Filename: "old.txt", Data: []byte("o")}}}
+	repo.On("GetByID", context.Background(), "draft-files").Return(draft, nil)
+	repo.On("Save", context.Background(), mock.Anything).Return(nil)
+	svc := NewService(repo)
+
+	files := []*models.Attachment{{Filename: "new.txt", Data: []byte("n")}}
+	updated, err := svc.UpdateDraft(context.Background(), "draft-files", &models.UpdateMessageRequest{Attachments: &files})
+	require.NoError(t, err)
+	require.Len(t, updated.Attachments, 1)
+	assert.Equal(t, "new.txt", updated.Attachments[0].Filename)
+
+	none := []*models.Attachment{}
+	_, err = svc.UpdateDraft(context.Background(), "draft-files", &models.UpdateMessageRequest{Attachments: &none})
+	require.NoError(t, err)
+	assert.NotNil(t, draft.Attachments, "an empty list, not nil, so the store drops the files")
+	assert.Empty(t, draft.Attachments)
+
+	draft.Attachments = []*models.Attachment{{Filename: "kept.txt", Data: []byte("k")}}
+	subject := "Kept"
+	_, err = svc.UpdateDraft(context.Background(), "draft-files", &models.UpdateMessageRequest{Subject: &subject})
+	require.NoError(t, err)
+	require.Len(t, draft.Attachments, 1, "no Attachments in the request keeps what the draft has")
+	assert.Equal(t, "kept.txt", draft.Attachments[0].Filename)
 }
 
 func TestForwardMessageReturnsNotFoundError(t *testing.T) {
@@ -709,7 +812,19 @@ func TestToggleDeleteNeverTouchesTheServer(t *testing.T) {
 	deleted, err := svc.ToggleDelete(context.Background(), "m1")
 	require.NoError(t, err)
 	assert.True(t, deleted.IsDeleted)
+	assert.True(t, deleted.Meta.TrashPending, "the server move is owed at once, so quitting before it runs leaves it to the sync")
 	assert.Empty(t, imap.moved)
+}
+
+// TestToggleDeleteOwesNoMoveWithoutAServerCopy: a draft has nothing to move.
+func TestToggleDeleteOwesNoMoveWithoutAServerCopy(t *testing.T) {
+	repo := newMemRepo(&models.Message{ID: "d1", AccountID: "work", IsDraft: true})
+	svc := NewServiceWithTransports(repo, nil, imapFactoryFor(&imapStub{}))
+
+	deleted, err := svc.ToggleDelete(context.Background(), "d1")
+	require.NoError(t, err)
+	assert.True(t, deleted.IsDeleted)
+	assert.False(t, deleted.Meta.TrashPending)
 }
 
 // TestPushTrashMoveMovesOnServer: pushing a locally trashed message must move
@@ -1073,4 +1188,51 @@ func TestSendMessageFixesTheMessageIDBeforeSending(t *testing.T) {
 	require.NoError(t, svc.SendMessage(context.Background(), "draft-9"))
 	require.Len(t, smtpRepo.sent, 1)
 	assert.Equal(t, "draft-9@example.com", smtpRepo.sent[0].Meta.MessageID, "the stored copy and the sent one share the ID")
+}
+
+// TestSendingRefusesMoreFilesThanServersTake: such a message (a forward of a
+// large one) would come back from the server, or wait in the outbox for good.
+func TestSendingRefusesMoreFilesThanServersTake(t *testing.T) {
+	half := make([]byte, models.MaxAttachmentBytes/2+1)
+	draft := &models.Message{
+		ID: "big", To: []string{"anna@example.com"}, IsDraft: true, Labels: []string{"draft"},
+		Attachments: []*models.Attachment{{Filename: "a.bin", Data: half}, {Filename: "b.bin", Data: half}},
+	}
+	repo := newMemRepo(draft)
+	smtpCalled := false
+	svc := NewServiceWithSMTP(repo, func(string) (ports.SMTPRepository, error) {
+		smtpCalled = true
+		return nil, errors.New("no SMTP for a message that is too large")
+	})
+
+	err := svc.SendMessage(context.Background(), "big")
+	require.ErrorIs(t, err, coreerrors.ErrAttachmentsTooLarge)
+	assert.Equal(t, "the files come to 25.0 MB, over the limit of 25 MB: more than mail servers take", err.Error())
+	_, err = svc.QueueMessage(context.Background(), "big", time.Now())
+	require.ErrorIs(t, err, coreerrors.ErrAttachmentsTooLarge)
+
+	assert.False(t, smtpCalled)
+	assert.True(t, repo.messages["big"].IsDraft, "it stays a draft, files and all")
+	assert.Len(t, repo.messages["big"].Attachments, 2)
+}
+
+func TestSendingNeedsARecipient(t *testing.T) {
+	repo := mocks.NewMockMessageRepository(t)
+	draft := &models.Message{ID: "draft-empty", To: []string{" "}, Subject: "Hello", IsDraft: true, Labels: []string{"draft"}}
+	repo.On("GetByID", context.Background(), "draft-empty").Return(draft, nil)
+	smtpCalled := false
+	svc := NewServiceWithSMTP(repo, func(string) (ports.SMTPRepository, error) {
+		smtpCalled = true
+		return nil, errors.New("no SMTP for a message without recipients")
+	})
+
+	err := svc.SendMessage(context.Background(), "draft-empty")
+	require.ErrorIs(t, err, coreerrors.ErrNoRecipients)
+
+	// Nor does it go to the outbox, to fail there on every retry.
+	_, err = svc.QueueMessage(context.Background(), "draft-empty", time.Now())
+	require.ErrorIs(t, err, coreerrors.ErrNoRecipients)
+
+	assert.False(t, smtpCalled)
+	repo.AssertNotCalled(t, "Save", mock.Anything, mock.Anything)
 }

@@ -44,7 +44,7 @@ func (m *Model) handleVisualKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 	case keyMatches(msg, m.keys.Spam):
 		return true, m.applyVisualAction(repeatableActionSpam)
 	case keyMatches(msg, m.keys.MarkRead):
-		return true, m.markVisualRangeRead()
+		return true, m.toggleVisualRangeRead()
 	case keyMatches(msg, m.keys.Up) || keyMatches(msg, m.keys.Down) ||
 		keyMatches(msg, m.keys.PageUp) || keyMatches(msg, m.keys.PageDown) ||
 		keyMatches(msg, m.keys.HalfUp) || keyMatches(msg, m.keys.HalfDown):
@@ -88,14 +88,33 @@ func (m *Model) applyVisualAction(action repeatableAction) tea.Cmd {
 	return m.applyRepeatableAction(action, hi-lo+1)
 }
 
-func (m *Model) markVisualRangeRead() tea.Cmd {
+// toggleVisualRangeRead is m over a selection: it marks the range read when
+// any message in it is unread, and unread when all of it is read already.
+func (m *Model) toggleVisualRangeRead() tea.Cmd {
 	lo, hi := visualRange(*m)
+	unread := false
 	for index := lo; index <= hi && index < len(m.messages); index++ {
-		m.markMessageReadAt(context.Background(), index)
+		if msg := m.messages[index]; msg != nil && !msg.IsRead && !msg.IsDraft {
+			unread = true
+		}
+	}
+	failed := false
+	for index := lo; index <= hi && index < len(m.messages) && !failed; index++ {
+		if unread {
+			m.markMessageReadAt(context.Background(), index)
+		} else {
+			failed = !m.markMessageUnreadAt(index)
+		}
 	}
 	m.exitVisualMode()
 	m.clearPendingCount()
-	m.setOK(fmt.Sprintf("%d messages marked as read", hi-lo+1))
+	if !failed {
+		state := "read"
+		if !unread {
+			state = "unread"
+		}
+		m.setOK(fmt.Sprintf("%d messages marked as %s", hi-lo+1, state))
+	}
 	m.prepareFreshMessageFetch()
 	return m.fetchMessagesForID(m.currentMessageID())
 }

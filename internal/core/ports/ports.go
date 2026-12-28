@@ -121,6 +121,8 @@ type MessageService interface {
 	// TogglePin pins a message to the top of its lists, or unpins it.
 	TogglePin(ctx context.Context, id string) (*models.Message, error)
 	MarkAsRead(ctx context.Context, id string) (*models.Message, error)
+	// MarkAsUnread marks a message unread again, to come back to it.
+	MarkAsUnread(ctx context.Context, id string) (*models.Message, error)
 	ToggleDelete(ctx context.Context, id string) (*models.Message, error)
 	// PushTrashMove propagates a locally trashed message to the IMAP server.
 	// It is split from ToggleDelete so the (slow) network round-trip can run

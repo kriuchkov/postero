@@ -29,7 +29,14 @@ var helpChords = map[string][]helpItem{
 		{key: "V", action: "select a range"},
 	},
 	"reader": {
+		{key: "space", action: "page down, then the next message"},
 		{key: "h/←", action: "back to the list"},
+	},
+	"compose": {
+		{key: "E or :edit", action: "write the body in $EDITOR"},
+		{key: ":attach path", action: "attach a file (tab completes)"},
+		{key: ":detach", action: "take the last file off"},
+		{key: ":send-at when", action: "send later"},
 	},
 	"app": {
 		{key: ":", action: "commands"},

@@ -180,7 +180,7 @@ func TestCardHasNoInterCardMargin(t *testing.T) {
 	m.messages = []*models.Message{
 		{ID: "a", From: "a@example.com", Subject: "A", Body: "B", Date: day, IsRead: true},
 		{ID: "b", From: "b@example.com", Subject: "B", Body: "B", Date: day.Add(-time.Hour), IsRead: true},
-		{ID: "c", From: "c@example.com", Subject: "C", Body: "B", Date: day.Add(-2 * time.Hour), IsRead: true, IsDraft: true},
+		{ID: "c", From: "me@example.com", To: []string{"c@example.com"}, Subject: "C", Body: "B", Date: day.Add(-2 * time.Hour), IsRead: true, IsDraft: true},
 	}
 	lines := strings.Split(ansi.Strip(renderList(m, 120, 10)), "\n")
 	at := func(token string) int {

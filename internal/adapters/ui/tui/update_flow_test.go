@@ -1919,7 +1919,7 @@ func TestMarkReadKeyMarksMessageAsReadAndRefreshes(t *testing.T) {
 	require.NotNil(t, cmd)
 }
 
-func TestMarkReadKeyDoesNotCallServiceWhenMessageAlreadyRead(t *testing.T) {
+func TestMarkReadKeyMarksAReadMessageUnread(t *testing.T) {
 	service := &messageServiceStub{inbox: sampleMessages()}
 	m := testModelWithService(service)
 	m.state = stateList
@@ -1928,8 +1928,15 @@ func TestMarkReadKeyDoesNotCallServiceWhenMessageAlreadyRead(t *testing.T) {
 	updated, cmd := updateModelWithCmd(t, m, keyRune('m'))
 
 	assert.Empty(t, service.markReadCalls)
-	assert.Equal(t, "Message marked as read", updated.statusMessage)
+	assert.Equal(t, []string{"msg-1"}, service.markUnreadCalls)
+	assert.False(t, updated.messages[0].IsRead)
+	assert.Equal(t, "Message marked as unread", updated.statusMessage)
 	require.NotNil(t, cmd)
+
+	// m again marks it read: the key toggles.
+	updated = updateModel(t, updated, keyRune('m'))
+	assert.Equal(t, []string{"msg-1"}, service.markReadCalls)
+	assert.True(t, updated.messages[0].IsRead)
 }
 
 func TestRefreshKeyReloadsCurrentMailbox(t *testing.T) {

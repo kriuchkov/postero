@@ -38,6 +38,7 @@ const (
 	glyphCornerBR    = "╯"
 	glyphDot         = "·"
 	glyphDash        = "—"
+	glyphQuoteFold   = "▸"
 	glyphArrow       = "→"
 	glyphRailFirst   = "┌"
 	glyphRailMiddle  = "├"
@@ -49,7 +50,7 @@ const (
 const chromeGlyphs = glyphUnread + glyphStar + glyphAnswered + glyphForwarded + glyphSnoozed + glyphOutbox +
 	glyphDraft + glyphWaiting + glyphWarn + glyphCheck + glyphCross + glyphPrompt + glyphBar + glyphMore +
 	glyphDropDown + glyphThreadOther + glyphRuleThick + glyphRuleThin + glyphFrameV + glyphCornerTL +
-	glyphCornerTR + glyphCornerBL + glyphCornerBR + glyphDot + glyphDash + glyphArrow +
+	glyphCornerTR + glyphCornerBL + glyphCornerBR + glyphDot + glyphDash + glyphQuoteFold + glyphArrow +
 	glyphRailFirst + glyphRailMiddle + glyphRailLast
 
 // isChromeGlyph reports whether r is one of the TUI's own one-cell glyphs.
@@ -58,8 +59,10 @@ func isChromeGlyph(r rune) bool {
 }
 
 // rowGlyph is the one glyph a list row shows for a message, with its colour.
-// The first match wins: ⚠ ◆ ⇡ ⧗ ✎ ● ★ ↩ ✓. A folder's own state is not
-// repeated inside it (no ⚠ in Spam, ⇡ in Outbox, ⧗ in Snoozed, ✎ in Drafts).
+// The first match wins: ⚠ ◆ ⇡ ⧗ ✎ ★ ● ↩ ✓. A star outranks the unread dot:
+// it is set by hand, and an unread row still says so in bold. A folder's own
+// state is not repeated inside it (no ⚠ in Spam, ⇡ in Outbox, ⧗ in Snoozed,
+// ✎ in Drafts).
 // It returns "" for a message with nothing to show.
 func rowGlyph(m Model, msg *models.Message) (string, lipgloss.TerminalColor) {
 	p := m.styles.Palette
@@ -79,10 +82,10 @@ func rowGlyph(m Model, msg *models.Message) (string, lipgloss.TerminalColor) {
 		return glyphSnoozed, p.Snooze
 	case folder != "Drafts" && msg.IsDraft:
 		return glyphDraft, p.SubText
-	case !msg.IsRead && !msg.IsDraft:
-		return glyphUnread, p.Primary
 	case msg.IsStarred:
 		return glyphStar, p.Highlight
+	case !msg.IsRead && !msg.IsDraft:
+		return glyphUnread, p.Primary
 	case msg.Flags.Answered:
 		return glyphAnswered, p.SubText
 	case crypto != nil && crypto.Signed && crypto.SignatureValid:

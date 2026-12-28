@@ -2,6 +2,7 @@ package message
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -138,6 +139,9 @@ func (s *Service) SendMessage(ctx context.Context, id string) error {
 	if msg == nil {
 		return coreerrors.MessageNotFound(id)
 	}
+	if err := checkSendable(msg); err != nil {
+		return err
+	}
 	// Fix the Message-ID before sending, so the stored copy and the one the
 	// recipient holds agree — replies to it then thread back here.
 	if msg.Meta.MessageID == "" {
@@ -215,15 +219,16 @@ func (s *Service) ForwardMessage(ctx context.Context, messageID string, to []str
 
 	draft := compose.BuildForward(original, to, "")
 	forward := &models.Message{
-		AccountID: original.AccountID,
-		Subject:   draft.Subject,
-		To:        draft.To,
-		Body:      draft.Body,
-		HTML:      original.HTML,
-		ThreadID:  draft.ThreadID,
-		Date:      time.Now(),
-		Labels:    []string{"draft"},
-		IsDraft:   true,
+		AccountID:   original.AccountID,
+		Subject:     draft.Subject,
+		To:          draft.To,
+		Body:        draft.Body,
+		HTML:        original.HTML,
+		ThreadID:    draft.ThreadID,
+		Date:        time.Now(),
+		Labels:      []string{"draft"},
+		IsDraft:     true,
+		Attachments: compose.ForwardFiles(original),
 	}
 	forward.Flags.Draft = true
 
@@ -263,6 +268,10 @@ func (s *Service) UpdateDraft(ctx context.Context, id string, request *models.Up
 	}
 	if request.Bcc != nil {
 		msg.Bcc = *request.Bcc
+	}
+	if request.Attachments != nil {
+		// An empty, non-nil list is what tells the store to drop the files.
+		msg.Attachments = append([]*models.Attachment{}, cloneAttachments(*request.Attachments)...)
 	}
 	msg.Date = time.Now()
 
@@ -313,6 +322,7 @@ func (s *Service) ToggleStar(ctx context.Context, id string) (*models.Message, e
 		return nil, coreerrors.MessageNotFound(id)
 	}
 	msg.IsStarred = !msg.IsStarred
+	msg.Flags.Flagged = msg.IsStarred
 	if err := s.repository.Save(ctx, msg); err != nil {
 		return nil, err
 	}
@@ -356,6 +366,40 @@ func (s *Service) MarkAsRead(ctx context.Context, id string) (*models.Message, e
 	return cloneMessage(msg), nil
 }
 
+// MarkAsUnread marks a message unread again, to come back to it. Like the
+// other flags it changes the local copy; a sync keeps it until the server's
+// own flag changes.
+func (s *Service) MarkAsUnread(ctx context.Context, id string) (*models.Message, error) {
+	msg, err := s.repository.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if msg == nil {
+		return nil, coreerrors.MessageNotFound(id)
+	}
+	if !msg.IsRead {
+		return cloneMessage(msg), nil
+	}
+	msg.IsRead = false
+	msg.Flags.Seen = false
+	if err := s.repository.Save(ctx, msg); err != nil {
+		return nil, err
+	}
+	return cloneMessage(msg), nil
+}
+
+// checkSendable refuses a message no server would take: one with nobody to go
+// to, or with more files than mail servers accept.
+func checkSendable(msg *models.Message) error {
+	if !models.HasRecipients(msg) {
+		return coreerrors.NoRecipients()
+	}
+	if total := models.AttachmentBytes(msg.Attachments); total > models.MaxAttachmentBytes {
+		return coreerrors.AttachmentsTooLarge(total, models.MaxAttachmentBytes)
+	}
+	return nil
+}
+
 // ToggleDelete toggles the deleted status in the local store only, so the
 // action is instant. Propagating a trash move to the IMAP server is a separate,
 // slower step — PushTrashMove — that callers run inline (CLI) or in the
@@ -371,10 +415,9 @@ func (s *Service) ToggleDelete(ctx context.Context, id string) (*models.Message,
 		return nil, coreerrors.MessageNotFound(id)
 	}
 	msg.IsDeleted = !msg.IsDeleted
-	if !msg.IsDeleted {
-		// Restored here: a server move still waiting is off.
-		msg.Meta.TrashPending = false
-	}
+	// The server move is owed from here on, not from its first failure: quitting
+	// while it waits leaves it to the next sync. Restored here, it is off.
+	msg.Meta.TrashPending = msg.IsDeleted && s.onServer(msg)
 	if err := s.repository.Save(ctx, msg); err != nil {
 		return nil, err
 	}
@@ -442,7 +485,7 @@ func (s *Service) markTrashPending(ctx context.Context, id string) {
 // drafts, demo mail, rows synced before UIDs were stored) and setups without an
 // IMAP transport are skipped: the move stays local-only, as before.
 func (s *Service) moveToServerTrash(ctx context.Context, msg *models.Message) (string, error) {
-	if s.imapFactory == nil || msg.UID == 0 || strings.TrimSpace(msg.Mailbox) == "" {
+	if !s.onServer(msg) {
 		return "", nil
 	}
 	lock := s.trashLock(msg.AccountID)
@@ -463,6 +506,11 @@ func (s *Service) moveToServerTrash(ctx context.Context, msg *models.Message) (s
 		return "", err
 	}
 	return trash, nil
+}
+
+// onServer reports whether msg has a server copy this service can move.
+func (s *Service) onServer(msg *models.Message) bool {
+	return s.imapFactory != nil && msg.UID != 0 && strings.TrimSpace(msg.Mailbox) != ""
 }
 
 // trashLock is the lock of one account's server trash moves.
@@ -600,6 +648,8 @@ func cloneMessage(msg *models.Message) *models.Message {
 		IsDeleted: msg.IsDeleted,
 		Size:      msg.Size,
 		Meta:      msg.Meta.Clone(),
+		// A list row's files by name: the rows come without their data.
+		AttachmentSummary: slices.Clone(msg.AttachmentSummary),
 	}
 
 	result.Attachments = cloneAttachments(msg.Attachments)

@@ -79,6 +79,9 @@ type readerColours struct {
 type readerOpts struct {
 	notes   readerNotesPlacement
 	colours readerColours
+	// foldedQuote is how many lines of quoted earlier mail were folded off
+	// the end of the document; a notice line says so where they were.
+	foldedQuote int
 }
 
 // renderReaderDocument lays a document out for the reader. Every style comes
@@ -104,6 +107,15 @@ func renderReaderDocument(doc *maildoc.Document, width int, expand bool, opts re
 		lines = append(lines, "")
 	}
 	lines = append(lines, r.blocks(doc.Blocks, width)...)
+	if opts.foldedQuote > 0 {
+		notice := foldedQuoteNotice(opts.foldedQuote)
+		lines = append(lines, "")
+		if muted := opts.colours.muted; muted != "" {
+			lines = append(lines, wrapLines(muted+notice+r.restore(), width)...)
+		} else {
+			lines = append(lines, wrapLines(faint(notice), width)...)
+		}
+	}
 	view := readerView{body: strings.Join(lines, "\n"), links: r.links}
 	if notes := r.linkNotes(width); len(notes) > 0 && opts.notes == notesInline {
 		lines = append(lines, "")
@@ -479,6 +491,15 @@ func isHeaderRow(row []maildoc.Cell) bool {
 		}
 	}
 	return len(row) > 0
+}
+
+// foldedQuoteNotice is the line R shows where a reply's quote was folded.
+func foldedQuoteNotice(lines int) string {
+	noun := "lines"
+	if lines == 1 {
+		noun = "line"
+	}
+	return glyphQuoteFold + " quoted text folded (" + strconv.Itoa(lines) + " " + noun + ") · Q shows it"
 }
 
 // statsNotice says what the conversion kept from the reader, so filtering is

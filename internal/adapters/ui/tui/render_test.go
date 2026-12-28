@@ -333,7 +333,7 @@ func TestContentFooterHelpOmitsListOnlyHotkeys(t *testing.T) {
 	m.syncContentViewport(true)
 
 	line := lastRow(m.View())
-	assert.True(t, strings.HasPrefix(line, " j/k scroll   t thread   r reply"), line)
+	assert.True(t, strings.HasPrefix(line, " j/k scroll   J/K next   t thread   r reply"), line)
 	assert.True(t, strings.HasSuffix(line, "esc back "), line)
 	for _, gone := range []string{"h/l panes", "H/M/L", "enter/l read", "0/$", "? help", "space"} {
 		assert.NotContains(t, line, gone)
@@ -411,6 +411,28 @@ func TestRenderContentShowsComposeLoadingState(t *testing.T) {
 
 	assert.Contains(t, view, "Loading draft")
 	assert.Len(t, strings.Split(view, "\n"), 20)
+}
+
+// TestEmptyFoldersSayHowTheyFill: a sync fills the server's folders, but not
+// the ones only this client writes to.
+func TestEmptyFoldersSayHowTheyFill(t *testing.T) {
+	for folder, want := range map[string]string{
+		"Inbox": "ctrl+r", "Sent": "ctrl+r", "Drafts": "c writes a message", "Outbox": ":send-at", "Snoozed": "z hides",
+	} {
+		m := testModel()
+		m.width, m.height = 120, 40
+		m.state = stateList
+		m.sidebarItems = append([]string{}, folderMailboxes...)
+		m.sidebarCursor = slices.Index(m.sidebarItems, folder)
+		require.Equal(t, folder, m.currentFolder())
+		m.messages = nil
+
+		view := ansi.Strip(m.View())
+		assert.Contains(t, view, want, folder)
+		if folder != "Inbox" && folder != "Sent" {
+			assert.NotContains(t, view, "to sync", folder)
+		}
+	}
 }
 
 func TestViewShowsInitialisingWithoutSize(t *testing.T) {
@@ -641,7 +663,7 @@ func TestRowColumnsAlignAcrossStates(t *testing.T) {
 	lines := strings.Split(ansi.Strip(renderList(m, 120, 18)), "\n")
 	var matched []string
 	for _, line := range lines {
-		if strings.Contains(line, "me@example.com") || strings.Contains(line, "sender1@example.com") || strings.Contains(line, "sender2@example.com") {
+		if strings.Contains(line, "user@example.com") || strings.Contains(line, "sender1@example.com") || strings.Contains(line, "sender2@example.com") {
 			matched = append(matched, line)
 		}
 	}
@@ -696,6 +718,7 @@ func TestMessageRowParts(t *testing.T) {
 		ThreadID:    "thread-card",
 		Subject:     "Project Sync Meeting Notes",
 		From:        "Alex <alex@postero.dev>",
+		To:          []string{"Ivan Petrov <ivan@postero.dev>"},
 		Body:        "Here are the notes from today's sync.",
 		Labels:      []string{"inbox", "work", "archive"},
 		Attachments: []*models.Attachment{{Filename: "notes.pdf"}, {Filename: "a.png"}},
@@ -708,8 +731,8 @@ func TestMessageRowParts(t *testing.T) {
 
 	assert.Equal(t, 1, lipgloss.Height(row))
 	assert.Equal(t, 160, lipgloss.Width(clean))
-	assert.True(t, strings.HasPrefix(clean, "▌✎ Alex "), "bar, the draft glyph and the sender name: %q", clean)
-	assert.NotContains(t, clean, "alex@postero.dev", "the sender column shows the name only")
+	assert.True(t, strings.HasPrefix(clean, "▌✎ → Ivan Petrov "), "bar, the draft glyph and who the draft goes to: %q", clean)
+	assert.NotContains(t, clean, "ivan@postero.dev", "the person column shows the name only")
 	assert.Contains(t, clean, "Project Sync Meeting Notes #work "+glyphDash+" Here are the notes from today's sync.")
 	assert.Contains(t, clean, "  2 files   ")
 	assert.Contains(t, clean, "  personal")

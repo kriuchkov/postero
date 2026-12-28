@@ -71,7 +71,9 @@ func TestCheckSenderFlagsMisleadingFromLines(t *testing.T) {
 	assert.Equal(t, SenderVerified, check.Trust, "a verified sender stays verified")
 	assert.Contains(t, check.Warnings, "replies go to boss.private@gmail.example")
 
-	quiet := CheckSender(&Message{From: "Облако 360 <hello@news.shop.example>", Meta: MessageMeta{ReplyTo: []string{"noreply@shop.example"}}})
+	quiet := CheckSender(
+		&Message{From: "Облако 360 <hello@news.shop.example>", Meta: MessageMeta{ReplyTo: []string{"noreply@shop.example"}}},
+	)
 	assert.Empty(t, quiet.Warnings, "a reply-to on the same organisation is normal")
 }
 

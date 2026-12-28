@@ -60,7 +60,7 @@ func (m *MockRepository) loadTestData() {
 			From:      "tips@example.com",
 			To:        []string{"user@example.com"},
 			Body:      "Here are some tips for effective email management:\n1. Use labels\n2. Archive old emails\n3. Set up filters",
-			HTML:      "<ol><li>Use labels</li><li>Archive old emails</li><li>Set up filters</li></ol>",
+			HTML:      "<p>Here are some tips for effective email management:</p><ol><li>Use labels</li><li>Archive old emails</li><li>Set up filters</li></ol>",
 			Date:      now.Add(-6 * time.Hour),
 			Flags: models.MessageFlags{
 				Seen:     true,

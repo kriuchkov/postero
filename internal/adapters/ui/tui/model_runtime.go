@@ -36,7 +36,7 @@ func (m *Model) applySearchInputStyles() {
 func (m Model) commandPromptCandidates() []string {
 	if m.state == stateCompose {
 		// Vim-style verbs: :w save, :wq/:x save+close, :q close, :q! discard.
-		return []string{"w", "wq", "x", "q", "q!", "send", "compose-ai", "reply-ai", "reply-all-ai", "help"}
+		return []string{"w", "wq", "x", "q", "q!", "send", "send-at", "attach", "detach", "edit", "compose-ai", "reply-ai", "reply-all-ai", "help"}
 	}
 	return []string{"compose", "compose-ai", "reply-ai", "reply-all-ai", "inbox", "sent", "drafts", "archive", "trash", "spam", "outbox", "snoozed", "refresh", "setup", "demo", "help", "quit"}
 }

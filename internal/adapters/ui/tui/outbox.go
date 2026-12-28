@@ -3,11 +3,13 @@ package tui
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/kriuchkov/postero/internal/core/models"
+	"github.com/kriuchkov/postero/pkg/compose"
 	"github.com/kriuchkov/postero/pkg/when"
 )
 
@@ -49,6 +51,89 @@ func (m Model) undoSendWindow() time.Duration {
 		return 0
 	}
 	return time.Duration(max(m.config.Compose.UndoSendSeconds, 0)) * time.Second
+}
+
+// The checks sendWhenReady runs before a draft goes, in order; each prompt's
+// y goes on with the checks after it.
+const (
+	checkSubject = iota
+	checkFiles
+	checksDone
+)
+
+// sendWhenReady runs send (ctrl+x, :send, :send-at) once the draft can go. A
+// draft with nobody to go to stays open with the to field in writing mode;
+// one without a subject, or one that mentions a file it does not carry, asks
+// first.
+func (m Model) sendWhenReady(send func(*Model) tea.Cmd) (Model, tea.Cmd) {
+	return m.sendChecked(send, checkSubject)
+}
+
+func (m Model) sendChecked(send func(*Model) tea.Cmd, from int) (Model, tea.Cmd) {
+	draft := m.activeDraft
+	if draft == nil {
+		return m, nil
+	}
+	if !models.HasRecipients(draft) {
+		m.focusComposeField(focusTo)
+		m.setError("Add a recipient: the message has no to, cc or bcc")
+		return m, nil
+	}
+	if m.statusError {
+		// The recipient asked for is there now; the next question stands alone.
+		m.clearStatus()
+	}
+	goOn := func(next int) func(Model) (Model, tea.Cmd) {
+		return func(m Model) (Model, tea.Cmd) { return m.sendChecked(send, next) }
+	}
+	if from <= checkSubject && strings.TrimSpace(draft.Subject) == "" {
+		m.choice = &choicePrompt{
+			title: "Send without a subject?",
+			lines: []string{"The message has no subject: mail without one is easily skipped or filtered."},
+			options: []choiceOption{
+				{key: 'y', label: "send it", run: goOn(checkFiles)},
+				{key: 'n', label: "add a subject", run: func(m Model) (Model, tea.Cmd) {
+					m.focusComposeField(focusSubject)
+					m.clearStatus()
+					return m, nil
+				}},
+			},
+		}
+		return m, nil
+	}
+	if from <= checkFiles && len(attachmentInfos(draft)) == 0 && compose.MentionsAttachment(draft.Body) {
+		m.choice = &choicePrompt{
+			title: "Send without a file?",
+			lines: []string{"The message mentions an attachment, but no file is attached."},
+			options: []choiceOption{
+				{key: 'y', label: "send it", run: goOn(checksDone)},
+				{key: 'a', label: "attach a file (:attach)", run: func(m Model) (Model, tea.Cmd) {
+					m.composeEditing = false
+					m.applyComposeFocus()
+					m.openCommandPrompt()
+					m.searchInput.SetValue("attach ")
+					m.searchInput.CursorEnd()
+					m.commandDraft = m.searchInput.Value()
+					return m, nil
+				}},
+			},
+		}
+		return m, nil
+	}
+	return m, send(&m)
+}
+
+// focusComposeField puts compose in writing mode on field (focusTo, ...).
+func (m *Model) focusComposeField(field int) {
+	m.focusIndex = field
+	m.composeEditing = true
+	m.applyComposeFocus()
+}
+
+// sendActiveDraftCmd is sendActiveDraft for sendWhenReady.
+func sendActiveDraftCmd(m *Model) tea.Cmd {
+	cmd, _ := m.sendActiveDraft()
+	return cmd
 }
 
 // sendActiveDraft sends the draft being composed. With an undo window it goes

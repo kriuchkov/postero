@@ -122,7 +122,12 @@ func fitBlock(s string, w, h int) string {
 		lines = append(lines, "")
 	}
 	for i, line := range lines {
-		lines[i] = padCells(ansi.Truncate(line, w, ""), w)
+		width := lipgloss.Width(line)
+		if width > w {
+			line = ansi.Truncate(line, w, "")
+			width = lipgloss.Width(line)
+		}
+		lines[i] = line + strings.Repeat(" ", max(w-width, 0))
 	}
 	return strings.Join(lines, "\n")
 }
