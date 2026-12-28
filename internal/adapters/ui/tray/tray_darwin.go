@@ -4,10 +4,13 @@ package tray
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"fyne.io/systray"
 	"github.com/go-faster/errors"
+
+	"github.com/kriuchkov/postero/internal/core/ports"
 )
 
 // Run shows the menu bar icon and blocks until the user quits it. Two clocks
@@ -91,4 +94,46 @@ func (c *controller) onReady(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// maintain does the time-driven work nothing else would do while the TUI is
+// closed: it brings snoozed mail back to the inbox and sends what the outbox
+// has due (scheduled mail, retries of failed sends).
+func (c *controller) maintain(ctx context.Context) {
+	if c.deps.Service == nil {
+		return
+	}
+	now := time.Now()
+	if _, err := c.deps.Service.WakeSnoozed(ctx, now); err != nil {
+		c.st.lastErr = err
+		return
+	}
+	report, err := c.deps.Service.FlushOutbox(ctx, now)
+	switch {
+	case err != nil:
+		c.st.lastErr = err
+	case report.Failed > 0:
+		c.st.lastErr = fmt.Errorf("sending failed: %s", report.LastError)
+	}
+}
+
+// watchRetryDelay is the pause after a failed watch before watching again.
+const watchRetryDelay = time.Minute
+
+// watch signals arrived on each new-mail announcement until ctx ends.
+func watch(ctx context.Context, watcher ports.MailWatcher, arrived chan<- struct{}) {
+	for ctx.Err() == nil {
+		if err := watcher.WaitForMail(ctx); err != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(watchRetryDelay):
+			}
+			continue
+		}
+		select {
+		case arrived <- struct{}{}:
+		default: // a sync is already pending
+		}
+	}
 }

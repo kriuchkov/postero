@@ -15,6 +15,11 @@ import (
 // GnuPG is not installed.
 func Keyring(t *testing.T, uid string) string {
 	t.Helper()
+	return keyring(t, uid, "default")
+}
+
+func keyring(t *testing.T, uid, algorithm string) string {
+	t.Helper()
 	if _, err := exec.LookPath("gpg"); err != nil {
 		t.Skip("gpg is not installed")
 	}
@@ -29,7 +34,7 @@ func Keyring(t *testing.T, uid string) string {
 		_ = os.RemoveAll(home)
 	})
 	cmd := exec.CommandContext(context.Background(), "gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase", "",
-		"--quick-gen-key", uid, "default", "default", "never")
+		"--quick-gen-key", uid, algorithm, "default", "never")
 	cmd.Env = append(os.Environ(), "GNUPGHOME="+home)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("generate test key: %v\n%s", err, output)
@@ -60,40 +65,47 @@ func ProtectedKeyring(t *testing.T, uid string) string {
 // SMIMEKeyring returns the home of a fresh gpgsm keyring holding a
 // self-signed, passphrase-less certificate for dn and email, trusted as its
 // own root. CRL checks are off: the test certificate has no revocation list.
+// The certificate is made for a key gpg generated, because gpgsm before 2.5
+// cannot generate one without asking for a passphrase.
 func SMIMEKeyring(t *testing.T, dn, email string) string {
 	t.Helper()
 	if _, err := exec.LookPath("gpgsm"); err != nil {
 		t.Skip("gpgsm is not installed")
 	}
-	home := Keyring(t, "Unused <unused@example.com>")
+	home := keyring(t, "Key <key@example.com>", "rsa2048")
 	write := func(name, content string) {
 		if err := os.WriteFile(home+"/"+name, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	run := func(stdin string, args ...string) []byte {
+	run := func(tool string, args ...string) string {
 		argv := append([]string{"--batch"}, args...)
-		cmd := exec.CommandContext(context.Background(), "gpgsm", argv...)
+		cmd := exec.CommandContext(context.Background(), tool, argv...)
 		cmd.Env = append(os.Environ(), "GNUPGHOME="+home)
-		cmd.Stdin = strings.NewReader(stdin)
+		var problems strings.Builder
+		cmd.Stderr = &problems
 		output, err := cmd.Output()
 		if err != nil {
-			t.Fatalf("gpgsm %v: %v", args, err)
+			t.Fatalf("%s %v: %v\n%s", tool, args, err, problems.String())
 		}
-		return output
+		return string(output)
+	}
+	// field is the tenth field of the first record of this type in a listing.
+	field := func(listing, record string) string {
+		for line := range strings.SplitSeq(listing, "\n") {
+			if fields := strings.Split(line, ":"); len(fields) > 9 && fields[0] == record {
+				return fields[9]
+			}
+		}
+		t.Fatalf("no %s record in the listing:\n%s", record, listing)
+		return ""
 	}
 	write("gpgsm.conf", "disable-crl-checks\ndisable-dirmngr\n")
-	params := "Key-Type: RSA\nKey-Length: 2048\nKey-Usage: sign, encrypt\nSerial: random\n" +
-		"Name-DN: " + dn + "\nName-Email: " + email + "\nHash-Algo: SHA256\n%no-protection\n"
-	write("params", params)
-	certificate := run("", "--armor", "--gen-key", home+"/params")
-	write("cert.pem", string(certificate))
-	run("", "--import", home+"/cert.pem")
-	for line := range strings.SplitSeq(string(run("", "--with-colons", "--list-keys", email)), "\n") {
-		if fields := strings.Split(line, ":"); len(fields) > 9 && fields[0] == "fpr" {
-			write("trustlist.txt", fields[9]+" S relax\n")
-			break
-		}
-	}
+	keygrip := field(run("gpg", "--with-colons", "--with-keygrip", "--list-secret-keys"), "grp")
+	write("params", "Key-Type: RSA\nKey-Grip: "+keygrip+"\nKey-Usage: sign, encrypt\nSerial: random\n"+
+		"Name-DN: "+dn+"\nName-Email: "+email+"\nHash-Algo: SHA256\n")
+	write("cert.pem", run("gpgsm", "--armor", "--gen-key", home+"/params"))
+	run("gpgsm", "--import", home+"/cert.pem")
+	write("trustlist.txt", field(run("gpgsm", "--with-colons", "--list-keys", email), "fpr")+" S relax\n")
 	return home
 }

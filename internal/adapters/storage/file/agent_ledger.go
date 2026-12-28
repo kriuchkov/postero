@@ -434,9 +434,43 @@ func writeFileAtomic(dir, path string, data []byte) error {
 	return nil
 }
 
+const (
+	// auditTailChecks and auditTailWait are how often, and how far apart, a log
+	// that does not end a line is looked at before it counts as torn.
+	auditTailChecks = 5
+	auditTailWait   = 2 * time.Millisecond
+)
+
+// auditTailTorn reports whether the log ends in the middle of a line that
+// nobody is writing any more. On Linux a reader sees another process's write
+// grow the file page by page, so an unfinished line is looked at again before
+// it is taken for one a crash left behind.
+func auditTailTorn(file *os.File) (bool, error) {
+	last := make([]byte, 1)
+	for check := 1; ; check++ {
+		info, err := file.Stat()
+		if err != nil {
+			return false, errors.Wrap(err, "stat agent audit log")
+		}
+		if info.Size() == 0 {
+			return false, nil
+		}
+		if _, err := file.ReadAt(last, info.Size()-1); err != nil {
+			return false, errors.Wrap(err, "read agent audit log tail")
+		}
+		if last[0] == '\n' {
+			return false, nil
+		}
+		if check == auditTailChecks {
+			return true, nil
+		}
+		time.Sleep(auditTailWait)
+	}
+}
+
 // appendAuditLine appends line plus a newline in a single O_APPEND write. If
-// the log does not end in a newline (a previous writer crashed mid-line), a
-// newline goes first so the torn line cannot swallow this entry.
+// the log ends in a torn line (a previous writer crashed), a newline goes
+// first so that line cannot swallow this entry.
 func appendAuditLine(path string, line []byte) error {
 	file, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
@@ -444,20 +478,13 @@ func appendAuditLine(path string, line []byte) error {
 	}
 
 	record := make([]byte, 0, len(line)+2)
-	info, err := file.Stat()
+	torn, err := auditTailTorn(file)
 	if err != nil {
 		_ = file.Close()
-		return errors.Wrap(err, "stat agent audit log")
+		return err
 	}
-	if size := info.Size(); size > 0 {
-		last := make([]byte, 1)
-		if _, err := file.ReadAt(last, size-1); err != nil {
-			_ = file.Close()
-			return errors.Wrap(err, "read agent audit log tail")
-		}
-		if last[0] != '\n' {
-			record = append(record, '\n')
-		}
+	if torn {
+		record = append(record, '\n')
 	}
 	record = append(record, line...)
 	record = append(record, '\n')
